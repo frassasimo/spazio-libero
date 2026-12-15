@@ -1,5 +1,7 @@
 //! Collegamento tra il motore (spazio-core) e l'interfaccia.
 
+mod update;
+
 use rayon::prelude::*;
 use serde::Serialize;
 use spazio_core::{cleaner, drives, safety::Env, scan, suggest};
@@ -219,7 +221,9 @@ pub fn run() {
             cache_report,
             clean_caches,
             suggestions,
-            move_to_trash
+            move_to_trash,
+            update::check_update,
+            update::install_update
         ])
         .run(tauri::generate_context!())
         .expect("errore all'avvio di SpazioLibero");

@@ -133,6 +133,29 @@ async function startScan(path: string) {
 function showScan() {
   view = { kind: "scan" };
   if (!scanning) return showHome();
+
+// ---------- aggiornamenti ----------
+type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
+async function checkUpdate(manual: boolean) {
+  const box = document.querySelector<HTMLElement>("#update")!;
+  const ver = document.querySelector<HTMLElement>("#version")!;
+  try {
+    const u = await invoke<UpdateInfo>("check_update");
+    ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
+    ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
+    if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
+    box.innerHTML = `<button class="btn primary" style="width:100%;margin-bottom:8px" title="${esc(u.notes)}">⬆ Aggiorna alla ${esc(u.latest)}</button>`;
+    const b = box.querySelector<HTMLButtonElement>("button")!;
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = `Scarico ${human(u.size)}…`;
+      try { await invoke("install_update", { url: u.url }); }
+      catch (e) { toast(String(e)); b.disabled = false; b.textContent = `⬆ Aggiorna alla ${u.latest}`; }
+    };
+  } catch (e) {
+    if (manual) toast(String(e));
+  }
+}
+checkUpdate(false);
   const d = drives.find((x) => norm(x.path) === norm(scanning!));
   const used = d ? d.total - d.free : 0;
   const pct = used ? Math.min(99, (progress.bytes / used) * 100) : 0;
@@ -167,6 +190,29 @@ listen<{ root: string; size: number; files: number; seconds: number; cancelled: 
   lastDir.delete(norm(e.payload.root));
   if (current === "dischi" && view.kind === "scan") { history.length = 0; showDir(e.payload.root, false); }
   else if (current === "dischi" && view.kind === "home") showHome();
+
+// ---------- aggiornamenti ----------
+type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
+async function checkUpdate(manual: boolean) {
+  const box = document.querySelector<HTMLElement>("#update")!;
+  const ver = document.querySelector<HTMLElement>("#version")!;
+  try {
+    const u = await invoke<UpdateInfo>("check_update");
+    ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
+    ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
+    if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
+    box.innerHTML = `<button class="btn primary" style="width:100%;margin-bottom:8px" title="${esc(u.notes)}">⬆ Aggiorna alla ${esc(u.latest)}</button>`;
+    const b = box.querySelector<HTMLButtonElement>("button")!;
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = `Scarico ${human(u.size)}…`;
+      try { await invoke("install_update", { url: u.url }); }
+      catch (e) { toast(String(e)); b.disabled = false; b.textContent = `⬆ Aggiorna alla ${u.latest}`; }
+    };
+  } catch (e) {
+    if (manual) toast(String(e));
+  }
+}
+checkUpdate(false);
 });
 
 function crumbs(root: string, dir: string): string {
@@ -183,6 +229,29 @@ function crumbs(root: string, dir: string): string {
 async function showDir(dir: string, push = true) {
   const root = rootOf(dir);
   if (!root) return showHome();
+
+// ---------- aggiornamenti ----------
+type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
+async function checkUpdate(manual: boolean) {
+  const box = document.querySelector<HTMLElement>("#update")!;
+  const ver = document.querySelector<HTMLElement>("#version")!;
+  try {
+    const u = await invoke<UpdateInfo>("check_update");
+    ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
+    ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
+    if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
+    box.innerHTML = `<button class="btn primary" style="width:100%;margin-bottom:8px" title="${esc(u.notes)}">⬆ Aggiorna alla ${esc(u.latest)}</button>`;
+    const b = box.querySelector<HTMLButtonElement>("button")!;
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = `Scarico ${human(u.size)}…`;
+      try { await invoke("install_update", { url: u.url }); }
+      catch (e) { toast(String(e)); b.disabled = false; b.textContent = `⬆ Aggiorna alla ${u.latest}`; }
+    };
+  } catch (e) {
+    if (manual) toast(String(e));
+  }
+}
+checkUpdate(false);
   let items: Item[];
   try { items = await invoke<Item[]>("list_dir", { path: dir }); }
   catch (e) { toast(String(e)); return; }
@@ -327,6 +396,29 @@ function showDischi() {
   if (view.kind === "scan" && scanning) return showScan();
   if (view.kind === "dir") return showDir(view.dir, false);
   showHome();
+
+// ---------- aggiornamenti ----------
+type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
+async function checkUpdate(manual: boolean) {
+  const box = document.querySelector<HTMLElement>("#update")!;
+  const ver = document.querySelector<HTMLElement>("#version")!;
+  try {
+    const u = await invoke<UpdateInfo>("check_update");
+    ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
+    ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
+    if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
+    box.innerHTML = `<button class="btn primary" style="width:100%;margin-bottom:8px" title="${esc(u.notes)}">⬆ Aggiorna alla ${esc(u.latest)}</button>`;
+    const b = box.querySelector<HTMLButtonElement>("button")!;
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = `Scarico ${human(u.size)}…`;
+      try { await invoke("install_update", { url: u.url }); }
+      catch (e) { toast(String(e)); b.disabled = false; b.textContent = `⬆ Aggiorna alla ${u.latest}`; }
+    };
+  } catch (e) {
+    if (manual) toast(String(e));
+  }
+}
+checkUpdate(false);
 }
 const views: Record<string, () => void> = { dischi: showDischi, pulizia: showCleaner, suggerimenti: showSuggestions };
 document.querySelectorAll<HTMLButtonElement>("aside button").forEach((b) => {
@@ -337,3 +429,26 @@ document.querySelectorAll<HTMLButtonElement>("aside button").forEach((b) => {
   };
 });
 showHome();
+
+// ---------- aggiornamenti ----------
+type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
+async function checkUpdate(manual: boolean) {
+  const box = document.querySelector<HTMLElement>("#update")!;
+  const ver = document.querySelector<HTMLElement>("#version")!;
+  try {
+    const u = await invoke<UpdateInfo>("check_update");
+    ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
+    ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
+    if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
+    box.innerHTML = `<button class="btn primary" style="width:100%;margin-bottom:8px" title="${esc(u.notes)}">⬆ Aggiorna alla ${esc(u.latest)}</button>`;
+    const b = box.querySelector<HTMLButtonElement>("button")!;
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = `Scarico ${human(u.size)}…`;
+      try { await invoke("install_update", { url: u.url }); }
+      catch (e) { toast(String(e)); b.disabled = false; b.textContent = `⬆ Aggiorna alla ${u.latest}`; }
+    };
+  } catch (e) {
+    if (manual) toast(String(e));
+  }
+}
+checkUpdate(false);
