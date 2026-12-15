@@ -151,3 +151,14 @@ select { font: inherit; background: var(--bg2); color: var(--text); border: 1px 
 .legend2 { display: flex; justify-content: center; gap: 12px; font-size: 12px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
 .legend2 i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
 .warn { margin-top: 8px; color: var(--amber); font-size: 12px; font-weight: 600; }
+
+/* Foto doppie */
+.pgroup { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+.pitems { display: flex; gap: 12px; flex-wrap: wrap; }
+.pitem { width: 170px; background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 8px; position: relative; cursor: pointer; transition: border-color .15s; }
+.pitem.sel { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
+.pitem input { position: absolute; top: 12px; left: 12px; z-index: 1; }
+.pitem .star { position: absolute; top: 10px; right: 10px; z-index: 1; font-size: 11px; background: #0b1020cc; padding: 2px 6px; border-radius: 99px; color: var(--amber); }
+.pitem .thumb { height: 130px; border-radius: 8px; overflow: hidden; display: grid; place-items: center; background: #0b1020; }
+.pitem .thumb img { width: 100%; height: 100%; object-fit: cover; }
+.pitem .nm { font-size: 12px; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

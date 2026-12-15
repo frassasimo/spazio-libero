@@ -4,7 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+base64 = "0.23.1"
 blake3 = "1.8.9"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "bmp", "rayon"] }
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 trash = "5.4.2"
@@ -13,7 +15,8 @@ trash = "5.4.2"
 tempfile = "3.27.0"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+winreg = "0.55"
 
 [features]
 # Solo per controllare il codice Windows da Linux (senza compilatore MSVC).

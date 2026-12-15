@@ -206,6 +206,82 @@ async fn move_to_trash(
     Ok(out)
 }
 
+#[tauri::command]
+async fn list_programs() -> Vec<spazio_core::programs::Program> {
+    let env = Env::from_system();
+    spazio_core::programs::list(env.windir.as_deref())
+}
+
+/// Avvia il disinstallatore ufficiale del programma (chiede conferma lui stesso).
+#[tauri::command]
+fn uninstall_program(id: String) -> Result<(), String> {
+    spazio_core::programs::uninstall(&id)
+}
+
+use spazio_core::system;
+
+/// Cartelle Immagini e Video dell'utente.
+#[tauri::command]
+fn media_folders() -> Vec<String> {
+    let Some(up) = std::env::var_os("USERPROFILE").map(PathBuf::from) else { return vec![] };
+    ["Pictures", "Videos", "Desktop", "Downloads"]
+        .iter()
+        .map(|d| up.join(d))
+        .filter(|p| p.is_dir())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Foto e video doppi in `root`. Se la cartella non è ancora stata analizzata, la analizza.
+#[tauri::command]
+async fn find_photos(root: String, state: State<'_, AppState>) -> Result<Vec<spazio_core::photos::Group>, String> {
+    let root = PathBuf::from(root);
+    let env = Env::from_system();
+    let tree = {
+        let scans = state.scans.lock().unwrap();
+        root_for(&scans, &root).and_then(|r| scan::find(&scans[r], r, &root).cloned())
+    };
+    let tree = match tree {
+        Some(t) => t,
+        None => {
+            if !root.is_dir() {
+                return Err("Cartella non trovata".into());
+            }
+            let t = scan::scan(&root, &scan::Progress::default());
+            state.scans.lock().unwrap().insert(root.clone(), t.clone());
+            t
+        }
+    };
+    Ok(spazio_core::photos::find(&tree, &root, &env))
+}
+
+#[tauri::command]
+async fn hidden_space() -> system::HiddenSpace {
+    system::measure()
+}
+#[tauri::command]
+async fn empty_recycle_bin() -> Result<(), String> {
+    system::empty_recycle_bin()
+}
+#[tauri::command]
+async fn disable_hibernation() -> Result<(), String> {
+    system::disable_hibernation()
+}
+#[tauri::command]
+async fn delete_old_restore_points() -> Result<u64, String> {
+    system::delete_old_restore_points()
+}
+#[tauri::command]
+fn is_admin() -> bool {
+    system::is_admin()
+}
+#[tauri::command]
+fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+    system::relaunch_as_admin()?;
+    app.exit(0);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -222,6 +298,16 @@ pub fn run() {
             clean_caches,
             suggestions,
             move_to_trash,
+            list_programs,
+            media_folders,
+            find_photos,
+            hidden_space,
+            empty_recycle_bin,
+            disable_hibernation,
+            delete_old_restore_points,
+            is_admin,
+            relaunch_as_admin,
+            uninstall_program,
             update::check_update,
             update::install_update
         ])
