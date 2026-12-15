@@ -2,7 +2,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-type Drive = { path: string; label: string; total: number; free: number; kind: string; file_system: string };
+type Drive = { path: string; label: string; total: number; free: number; kind: string; file_system: string; media: string };
+const MEDIA: Record<string, string> = { ssd: "SSD", hdd: "Disco meccanico (HDD)", usb: "Esterno USB", sd: "Scheda SD", unknown: "" };
+const mediaLabel = (d?: Drive) => (d ? MEDIA[d.media] || (d.kind === "removable" ? "Esterno" : d.kind === "network" ? "Rete" : "") : "");
 type Item = { name: string; path: string; size: number; is_dir: boolean; modified: number; files: number; category: string; share: number; unreadable: boolean };
 type ScanInfo = { root: string; size: number; files: number };
 type CacheReport = { id: string; name: string; description: string; safety: "safe" | "caution"; needs_admin: boolean; close_app: string | null; size: number; files: number; found: boolean };
@@ -107,7 +109,7 @@ async function showOverview() {
       return `<div class="dcard" data-path="${esc(d.path)}">
         ${donut(p, 140, p > 90, String(i))}
         <div class="name">${d.kind === "removable" ? "🔌" : d.kind === "network" ? "🌐" : "💽"} ${esc(d.label || "Disco locale")} (${esc(d.path.replace(/\\$/, ""))})</div>
-        <div class="muted">${kind[d.kind] ?? ""}</div>
+        <div class="muted">${mediaLabel(d) || kind[d.kind] || ""}</div>
         <div class="legend2"><span><i style="background:#a78bfa"></i>Occupato ${human(u)}</span><span><i style="background:#26325c"></i>Libero ${human(d.free)}</span></div>
         ${p > 90 ? `<div class="warn">⚠️ Quasi pieno</div>` : ""}
       </div>`;
@@ -134,7 +136,7 @@ async function showHome() {
       ${running ? `<span class="badge run">● analisi…</span>` : done ? `<span class="badge">✓ analizzato</span>` : ""}
       <div class="top"><div class="ico">${d.kind === "removable" ? "🔌" : d.kind === "network" ? "🌐" : "💽"}</div>
         <div><div class="name">${esc(d.label || "Disco locale")} (${esc(d.path.replace(/\\$/, ""))})</div>
-        <div class="muted">${kind[d.kind] ?? ""} · ${esc(d.file_system)}</div></div></div>
+        <div class="muted">${mediaLabel(d) || kind[d.kind] || ""} · ${esc(d.file_system)}</div></div></div>
       <div class="usage ${pct > 90 ? "full" : ""}"><div style="width:${pct}%"></div></div>
       <div class="usage-row"><span>${human(used)} usati</span><span><b style="color:var(--text)">${human(d.free)}</b> liberi di ${human(d.total)}</span></div>
       ${done ? `<div class="actions"><button class="btn primary" data-open>Apri</button><button class="btn" data-rescan>↻ Rianalizza</button></div>` : ""}
@@ -286,17 +288,22 @@ async function showDir(dir: string, push = true) {
 
 function toggle(path: string, on: boolean) {
   on ? selected.add(path) : selected.delete(path);
+  if (on) botAdvise(path);
   renderTrashBox(() => view.kind === "dir" && showDir(view.dir, false));
 }
 
-/** Pulsante "Sposta nel Cestino" con conferma in due passaggi. */
+/** Azioni sugli elementi selezionati: Cestino (con conferma) o spostamento su un altro disco. */
 function renderTrashBox(after: () => void) {
   const box = document.querySelector<HTMLElement>("#trashbox");
   if (!box) return;
   if (selected.size === 0) { box.innerHTML = ""; return; }
-  box.innerHTML = `<button class="btn danger" id="trash">🗑️ Sposta nel Cestino (${selected.size})</button>`;
+  const n = selected.size;
+  box.innerHTML = `<div class="actions-wrap">
+      <button class="btn" id="move">➡️ Sposta su un altro disco (${n})</button>
+      <button class="btn danger" id="trash">🗑️ Sposta nel Cestino (${n})</button>
+    </div>`;
   box.querySelector<HTMLButtonElement>("#trash")!.onclick = () => {
-    box.innerHTML = `Spostare ${selected.size} elementi nel Cestino? <button class="btn danger" id="yes">Sì</button> <button class="btn" id="no">No</button>`;
+    box.innerHTML = `Spostare ${n} ${n === 1 ? "elemento" : "elementi"} nel Cestino? <button class="btn danger" id="yes">Sì</button> <button class="btn" id="no">No</button>`;
     box.querySelector<HTMLButtonElement>("#no")!.onclick = () => renderTrashBox(after);
     box.querySelector<HTMLButtonElement>("#yes")!.onclick = async () => {
       const out = await invoke<DeleteOutcome[]>("move_to_trash", { paths: [...selected] });
@@ -309,6 +316,62 @@ function renderTrashBox(after: () => void) {
       after();
     };
   };
+  box.querySelector<HTMLButtonElement>("#move")!.onclick = () => openMovePanel(box, after);
+}
+
+/** Pannello sotto i pulsanti: scegli il disco (o una cartella) dove spostare. */
+async function openMovePanel(box: HTMLElement, after: () => void) {
+  box.querySelector(".movepanel")?.remove();
+  const ds = await invoke<Drive[]>("list_drives");
+  const first = [...selected][0] ?? "";
+  const here = ds.find((d) => norm(first).startsWith(norm(d.path)));
+  const others = ds.filter((d) => d !== here && d.kind !== "cdrom");
+  const panel = document.createElement("div");
+  panel.className = "movepanel";
+  panel.innerHTML = `<div class="muted" style="margin-bottom:8px">Dove li sposto?</div>
+    ${others.map((d) => `<button class="mv-drive" data-path="${esc(d.path)}">
+        <span style="font-size:22px">${d.kind === "removable" ? "🔌" : d.kind === "network" ? "🌐" : "💽"}</span>
+        <span class="mv-main"><b>${esc(d.label || "Disco")} (${esc(d.path.replace(/\\$/, ""))})</b><span class="muted">${human(d.free)} liberi</span></span></button>`).join("")
+      || `<div class="muted">Nessun altro disco collegato.</div>`}
+    <button class="mv-drive" id="pick"><span style="font-size:22px">📂</span><span class="mv-main"><b>Scegli una cartella…</b><span class="muted">anche sullo stesso disco</span></span></button>
+    <div class="muted" style="margin-top:8px">Sui dischi li metto nella cartella «Spostati da SpazioLibero».</div>`;
+  box.appendChild(panel);
+  const close = (e: MouseEvent) => { if (!box.contains(e.target as Node)) { panel.remove(); document.removeEventListener("mousedown", close); } };
+  setTimeout(() => document.addEventListener("mousedown", close));
+  panel.querySelectorAll<HTMLButtonElement>(".mv-drive[data-path]").forEach((b) => {
+    b.onclick = () => doMove(b.dataset.path!.replace(/[\\/]?$/, "\\") + "Spostati da SpazioLibero", after);
+  });
+  panel.querySelector<HTMLButtonElement>("#pick")!.onclick = async () => {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const dir = await open({ directory: true, title: "Dove sposto i file?" });
+    if (typeof dir === "string") doMove(dir, after);
+  };
+}
+
+type MoveOutcome = { from: string; to: string; ok: boolean; message: string; bytes: number };
+async function doMove(dest: string, after: () => void) {
+  const paths = [...selected];
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.innerHTML = `<div class="scanbox" style="min-width:420px"><div class="bignum" id="mvpct">0%</div>
+    <div class="loader"><div id="mvbar" style="width:0%"></div></div><div class="muted" id="mvtxt">Sposto ${paths.length} elementi in ${esc(dest)}…</div></div>`;
+  document.body.appendChild(overlay);
+  const un = await listen<{ done: number; total: number; current: string }>("move-progress", (e) => {
+    const p = e.payload.total ? (e.payload.done / e.payload.total) * 100 : 0;
+    overlay.querySelector("#mvpct")!.textContent = `${p.toFixed(0)}%`;
+    (overlay.querySelector("#mvbar") as HTMLElement).style.width = `${p}%`;
+    overlay.querySelector("#mvtxt")!.textContent = `${e.payload.current} · ${human(e.payload.done)} di ${human(e.payload.total)}`;
+  });
+  try {
+    const out = await invoke<MoveOutcome[]>("move_items", { paths, dest });
+    const ok = out.filter((o) => o.ok), bad = out.filter((o) => !o.ok);
+    ok.forEach((o) => { selected.delete(o.from); trashed.add(o.from); });
+    toast(`✓ ${ok.length} spostati (${human(ok.reduce((a, o) => a + o.bytes, 0))}).` + (bad.length ? ` ${bad.length} non spostati: ${bad[0].message}` : ""));
+  } catch (e) { toast(String(e)); }
+  un();
+  overlay.remove();
+  await refreshScans();
+  after();
 }
 
 // ---------- Spazio nascosto di Windows ----------
@@ -354,8 +417,8 @@ async function renderHidden() {
 
 async function updateAdminButton() {
   const el = document.querySelector<HTMLElement>("#admin")!;
-  if (await invoke<boolean>("is_admin")) { el.innerHTML = `<div class="mini" style="color:var(--green);margin-bottom:6px" title="Stai usando SpazioLibero come amministratore">🛡️ Amministratore</div>`; return; }
-  el.innerHTML = `<button class="btn sidebtn" title="Apri come amministratore: serve per pulire le cache di sistema, i punti di ripristino e vedere l'ultimo uso dei programmi">🛡️<span class="lbl">Apri come amministratore</span></button>`;
+  if (await invoke<boolean>("is_admin")) { el.innerHTML = `<button disabled title="Stai usando SpazioLibero come amministratore" style="cursor:default;color:var(--green)"><span class="ico">🛡️</span><span class="lbl">Amministratore attivo</span></button>`; return; }
+  el.innerHTML = `<button title="Apri come amministratore: serve per pulire le cache di sistema, i punti di ripristino e vedere l'ultimo uso dei programmi"><span class="ico">🛡️</span><span class="lbl">Apri come amministratore</span></button>`;
   el.querySelector("button")!.onclick = () => invoke("relaunch_as_admin").catch((x) => toast(String(x)));
 }
 updateAdminButton();
@@ -391,7 +454,8 @@ async function showCleaner() {
 }
 
 // ---------- Programmi installati ----------
-type Program = { id: string; name: string; version: string; publisher: string; size: number; installed: number; last_used: number; location: string; can_uninstall: boolean };
+type Program = { id: string; name: string; version: string; publisher: string; size: number; installed: number; last_used: number; location: string; drive: string; can_uninstall: boolean };
+let progDrive = "";
 let programs: Program[] | null = null;
 let progSort = "size";
 let progFilter = "";
@@ -414,7 +478,10 @@ async function showPrograms(reload = false) {
   const knownLast = programs.some((p) => p.last_used > 0);
   const now = Date.now() / 1000;
   const unused = programs.filter((p) => p.last_used > 0 && now - p.last_used > 180 * DAY);
-  let list = programs.filter((p) => !progFilter || (p.name + " " + p.publisher).toLowerCase().includes(progFilter.toLowerCase()));
+  if (!drives.length) drives = await invoke<Drive[]>("list_drives");
+  const driveOf = (p: Program) => drives.find((d) => norm(d.path) === norm(p.drive));
+  const usedDrives = [...new Set(programs.map((p) => p.drive).filter(Boolean))].sort();
+  let list = programs.filter((p) => (!progFilter || (p.name + " " + p.publisher).toLowerCase().includes(progFilter.toLowerCase())) && (!progDrive || p.drive === progDrive));
   if (progSort === "name") list = [...list].sort((a, b) => a.name.localeCompare(b.name));
   if (progSort === "used") list = [...list].sort((a, b) => (a.last_used || 9e12) - (b.last_used || 9e12));
   if (progSort === "installed") list = [...list].sort((a, b) => b.installed - a.installed);
@@ -426,13 +493,14 @@ async function showPrograms(reload = false) {
       <span style="flex:1"></span><button class="btn" id="reload">↻ Aggiorna elenco</button></div>
     ${knownLast ? "" : `<div class="muted" style="margin-bottom:10px">ℹ️ Per vedere quando hai usato ogni programma l'ultima volta, apri SpazioLibero come amministratore.</div>`}
     <div class="toolbar"><input type="text" id="q" placeholder="🔎 Cerca un programma…" value="${esc(progFilter)}" size="30">
+      <select id="pdrive"><option value="">Tutti i dischi</option>${usedDrives.map((d) => { const dd = drives.find((x) => norm(x.path) === norm(d)); return `<option value="${esc(d)}" ${d === progDrive ? "selected" : ""}>${esc(d.replace(/\\$/, ""))} ${mediaLabel(dd) ? "· " + mediaLabel(dd) : ""} (${programs!.filter((p) => p.drive === d).length})</option>`; }).join("")}</select>
       <select id="sort"><option value="size">Ordina: più pesanti</option><option value="used">Ordina: usati meno di recente</option><option value="installed">Ordina: installati di recente</option><option value="name">Ordina: nome</option></select></div>
     <div class="list">${list.map((p) => {
       const old = p.last_used > 0 && now - p.last_used > 180 * DAY;
       return `<div class="row">
         <div class="ic" style="width:40px;height:40px;border-radius:10px;display:grid;place-items:center;background:#60a5fa22;font-size:20px;flex-shrink:0">📦</div>
         <div class="main"><div class="t">${esc(p.name)} <span class="muted">${esc(p.version)}</span></div>
-          <div class="muted">${esc(p.publisher || "Editore sconosciuto")}${p.installed ? ` · installato il ${date(p.installed)}` : ""}${p.last_used ? ` · <span style="color:${old ? "var(--amber)" : "inherit"}">usato ${ago(p.last_used)}</span>` : ""}</div>
+          <div class="muted">${p.drive ? `<span class="dbadge ${driveOf(p)?.media ?? ""}">${driveOf(p)?.media === "hdd" ? "🖴" : driveOf(p)?.kind === "removable" || driveOf(p)?.media === "usb" ? "🔌" : "💽"} ${esc(p.drive.replace(/\\$/, ""))}${mediaLabel(driveOf(p)) ? " · " + mediaLabel(driveOf(p)) : ""}</span> ` : ""}${esc(p.publisher || "Editore sconosciuto")}${p.installed ? ` · installato il ${date(p.installed)}` : ""}${p.last_used ? ` · <span style="color:${old ? "var(--amber)" : "inherit"}">usato ${ago(p.last_used)}</span>` : ""}</div>
           <div class="share" style="height:4px;background:#0b1020;border-radius:99px;margin-top:6px;max-width:320px"><div style="height:100%;border-radius:99px;width:${(p.size / max) * 100}%;background:linear-gradient(90deg,#60a5fa,#a78bfa)"></div></div></div>
         <div class="num">${p.size ? human(p.size) : `<span class="muted">?</span>`}</div>
         ${p.can_uninstall ? `<button class="btn" data-un="${esc(p.id)}" data-name="${esc(p.name)}">🗑️ Disinstalla</button>` : `<span class="muted" style="width:110px">—</span>`}
@@ -442,6 +510,8 @@ async function showPrograms(reload = false) {
   const sort = app.querySelector<HTMLSelectElement>("#sort")!;
   sort.value = progSort;
   sort.onchange = () => { progSort = sort.value; showPrograms(); };
+  const pd = app.querySelector<HTMLSelectElement>("#pdrive")!;
+  pd.onchange = () => { progDrive = pd.value; showPrograms(); };
   const q = app.querySelector<HTMLInputElement>("#q")!;
   q.oninput = () => { progFilter = q.value; clearTimeout((q as any).t); (q as any).t = setTimeout(() => { showPrograms(); const n = app.querySelector<HTMLInputElement>("#q")!; n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
   app.querySelector<HTMLButtonElement>("#reload")!.onclick = () => showPrograms(true);
@@ -565,6 +635,75 @@ async function showSettings() {
   };
 }
 
+// ---------- Cestino ----------
+type Trashed = { id: string; name: string; original_path: string; size: number; deleted: number; is_dir: boolean };
+let binFilter = "";
+const binSel = new Set<string>();
+async function showBin() {
+  app.innerHTML = `<h2>Cestino</h2><div class="sub">Guardo cosa c'è nel Cestino…</div><div class="loader indet"><div></div></div>`;
+  const items = await invoke<Trashed[]>("recycle_list");
+  if (current !== "cestino") return;
+  for (const id of [...binSel]) if (!items.some((i) => i.id === id)) binSel.delete(id);
+  const total = items.reduce((a, i) => a + i.size, 0);
+  const list = items.filter((i) => !binFilter || (i.name + " " + i.original_path).toLowerCase().includes(binFilter.toLowerCase()));
+  app.innerHTML = `<h2>Cestino</h2><div class="sub">I file che hai eliminato. Puoi rimetterli dov'erano o eliminarli per sempre per liberare spazio.</div>
+    <div class="hero"><div><div class="muted">${num(items.length)} ${items.length === 1 ? "elemento" : "elementi"} nel Cestino</div><div class="bignum">${human(total)}</div></div>
+      <span style="flex:1"></span>${items.length ? `<span id="emptybox"><button class="btn danger" id="empty">🔥 Svuota tutto</button></span>` : ""}</div>
+    ${items.length ? `<div class="toolbar"><input type="text" id="bq" placeholder="🔎 Cerca nel Cestino…" value="${esc(binFilter)}" size="30">
+      <span style="flex:1"></span><span id="binactions"></span></div>` : `<p>Il Cestino è vuoto 👍</p>`}
+    <div class="list">${list.map((i) => `<label class="row">
+      <input type="checkbox" data-id="${esc(i.id)}" ${binSel.has(i.id) ? "checked" : ""}>
+      <span style="font-size:20px">${i.is_dir ? "📁" : cat(catOf(i.name)).ic}</span>
+      <div class="main"><div class="t">${esc(i.name)}</div><div class="muted">Era in ${esc(i.original_path.replace(/[\\/][^\\/]*$/, ""))}${i.deleted ? ` · eliminato il ${date(i.deleted)}` : ""}</div></div>
+      <div class="num">${human(i.size)}</div></label>`).join("")}</div>`;
+  const q = app.querySelector<HTMLInputElement>("#bq");
+  if (q) q.oninput = () => { binFilter = q.value; clearTimeout((q as any).t); (q as any).t = setTimeout(() => { showBin().then(() => { const n = app.querySelector<HTMLInputElement>("#bq"); n?.focus(); n?.setSelectionRange(n.value.length, n.value.length); }); }, 300); };
+  app.querySelectorAll<HTMLInputElement>("input[data-id]").forEach((cb) => (cb.onchange = () => { cb.checked ? binSel.add(cb.dataset.id!) : binSel.delete(cb.dataset.id!); binActions(); }));
+  binActions();
+  const eb = app.querySelector<HTMLElement>("#emptybox");
+  app.querySelector<HTMLButtonElement>("#empty")?.addEventListener("click", () => {
+    eb!.innerHTML = `Eliminare per sempre tutto il Cestino? <button class="btn danger" id="y">Sì</button> <button class="btn" id="n">No</button>`;
+    eb!.querySelector<HTMLButtonElement>("#n")!.onclick = () => showBin();
+    eb!.querySelector<HTMLButtonElement>("#y")!.onclick = async () => {
+      try { await invoke("empty_recycle_bin"); toast(`✓ Cestino svuotato: liberati ${human(total)}`); } catch (e) { toast(String(e)); }
+      binSel.clear(); showBin();
+    };
+  });
+}
+function binActions() {
+  const box = app.querySelector<HTMLElement>("#binactions");
+  if (!box) return;
+  const n = binSel.size;
+  if (!n) { box.innerHTML = ""; return; }
+  box.innerHTML = `<button class="btn" id="rest">↩️ Rimetti a posto (${n})</button> <button class="btn danger" id="purge">🔥 Elimina per sempre (${n})</button>`;
+  box.querySelector<HTMLButtonElement>("#rest")!.onclick = async () => {
+    const r = await invoke<{ ok: boolean; message: string }[]>("recycle_restore", { ids: [...binSel] });
+    const ok = r.filter((x) => x.ok).length, bad = r.filter((x) => !x.ok);
+    toast(`↩️ ${ok} rimessi al loro posto.` + (bad.length ? ` ${bad.length} non riusciti: ${bad[0].message}` : ""));
+    binSel.clear(); showBin();
+  };
+  box.querySelector<HTMLButtonElement>("#purge")!.onclick = () => {
+    box.innerHTML = `Eliminare per sempre ${n} ${n === 1 ? "elemento" : "elementi"}? <button class="btn danger" id="y">Sì</button> <button class="btn" id="no">No</button>`;
+    box.querySelector<HTMLButtonElement>("#no")!.onclick = binActions;
+    box.querySelector<HTMLButtonElement>("#y")!.onclick = async () => {
+      const r = await invoke<{ ok: boolean; message: string }[]>("recycle_purge", { ids: [...binSel] });
+      const freed = r.filter((x) => x.ok).reduce((a, x) => a + Number(x.message), 0);
+      const bad = r.filter((x) => !x.ok);
+      toast(`🔥 Liberati ${human(freed)}.` + (bad.length ? ` ${bad.length} non riusciti: ${bad[0].message}` : ""));
+      binSel.clear(); showBin();
+    };
+  };
+}
+function catOf(name: string): string {
+  const e = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+  const m: Record<string, string[]> = {
+    video: ["mp4", "mkv", "avi", "mov", "wmv", "webm"], image: ["jpg", "jpeg", "png", "gif", "webp", "heic", "bmp"],
+    audio: ["mp3", "wav", "flac", "m4a", "ogg"], document: ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt"],
+    archive: ["zip", "rar", "7z", "iso"], app: ["exe", "msi", "dll"], temp: ["tmp", "log", "bak"],
+  };
+  return Object.keys(m).find((k) => m[k].includes(e)) ?? "other";
+}
+
 // ---------- Suggerimenti ----------
 let suggRoot: string | null = null;
 async function showSuggestions() {
@@ -593,7 +732,7 @@ async function showSuggestions() {
         <div class="num">${human(s.size)}</div></label>`).join("")}</div>`).join("")}`;
   app.querySelector<HTMLSelectElement>("#root")!.onchange = (e) => { suggRoot = (e.target as HTMLSelectElement).value; showSuggestions(); };
   app.querySelectorAll<HTMLInputElement>("input[data-path]").forEach((cb) => {
-    cb.onchange = () => { cb.checked ? selected.add(cb.dataset.path!) : selected.delete(cb.dataset.path!); renderTrashBox(showSuggestions); };
+    cb.onchange = () => { cb.checked ? selected.add(cb.dataset.path!) : selected.delete(cb.dataset.path!); if (cb.checked) botAdvise(cb.dataset.path!); renderTrashBox(showSuggestions); };
   });
   renderTrashBox(showSuggestions);
 }
@@ -606,12 +745,13 @@ function showDischi() {
   showHome();
 
 }
-const views: Record<string, () => void> = { panoramica: showOverview, dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), foto: () => showPhotos(), impostazioni: showSettings, suggerimenti: showSuggestions };
+const views: Record<string, () => void> = { panoramica: showOverview, dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), foto: () => showPhotos(), impostazioni: showSettings, cestino: showBin, suggerimenti: showSuggestions };
 function goTab(tab: string, render = false) {
   if (tab !== current) { selected.clear(); photoPreselect = true; }
   current = tab;
   document.querySelectorAll<HTMLElement>("aside button[data-tab]").forEach((x) => x.classList.toggle("active", x.dataset.tab === tab));
   if (render) views[tab]();
+  if (botOpen) botRender();
 }
 document.querySelectorAll<HTMLButtonElement>("aside button[data-tab]").forEach((b) => {
   b.onclick = () => goTab(b.dataset.tab!, true);
@@ -628,12 +768,12 @@ async function checkUpdate(manual: boolean) {
     ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
     ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
     if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
-    box.innerHTML = `<button class="btn primary sidebtn" style="font-size:13px" title="Aggiorna alla ${esc(u.latest)}\n${esc(u.notes)}">⬆<span class="lbl">Aggiorna alla ${esc(u.latest)}</span></button>`;
+    box.innerHTML = `<button class="upd" title="Aggiorna alla ${esc(u.latest)}\n${esc(u.notes)}"><span class="ico">⬆️</span><span class="lbl">Aggiorna alla ${esc(u.latest)}</span><span class="dotnew"></span></button>`;
     const b = box.querySelector<HTMLButtonElement>("button")!;
     b.onclick = async () => {
-      b.disabled = true; b.innerHTML = `⏳<span class="lbl">Scarico ${human(u.size)}…</span>`;
+      b.disabled = true; b.innerHTML = `<span class="ico">⏳</span><span class="lbl">Scarico ${human(u.size)}…</span>`;
       try { await invoke("install_update", { url: u.url }); }
-      catch (e) { toast(String(e)); b.disabled = false; b.innerHTML = `⬆<span class="lbl">Aggiorna alla ${esc(u.latest)}</span>`; }
+      catch (e) { toast(String(e)); b.disabled = false; b.innerHTML = `<span class="ico">⬆️</span><span class="lbl">Aggiorna alla ${esc(u.latest)}</span>`; }
     };
   } catch (e) {
     if (manual) toast(String(e));
@@ -648,3 +788,83 @@ document.querySelector<HTMLButtonElement>("#collapse")!.onclick = () => {
   const c = document.body.classList.toggle("collapsed");
   localStorage.setItem("menuRidotto", c ? "1" : "0");
 };
+
+// ---------- Mini assistente: Bit, il robottino ----------
+type Tip = { text: string; action?: [string, () => void] };
+const BOT_SVG = `<svg viewBox="0 0 80 88" width="76" height="84" aria-hidden="true">
+  <defs><linearGradient id="botg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7dd3fc"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
+  <line x1="40" y1="14" x2="40" y2="4" stroke="#7dd3fc" stroke-width="3" stroke-linecap="round"/>
+  <circle class="bot-ant" cx="40" cy="4" r="4" fill="#fbbf24"/>
+  <rect x="8" y="14" width="64" height="50" rx="20" fill="url(#botg)"/>
+  <rect x="16" y="24" width="48" height="30" rx="14" fill="#0b1020"/>
+  <g class="bot-eyes"><ellipse cx="31" cy="38" rx="5" ry="6" fill="#7dd3fc"/><ellipse cx="49" cy="38" rx="5" ry="6" fill="#7dd3fc"/></g>
+  <path d="M34 47 Q40 51 46 47" stroke="#7dd3fc" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+  <circle cx="12" cy="44" r="5" fill="#a78bfa"/><circle cx="68" cy="44" r="5" fill="#a78bfa"/>
+  <rect x="26" y="66" width="28" height="14" rx="7" fill="url(#botg)"/>
+  <circle cx="40" cy="73" r="3" fill="#0b1020"/>
+</svg>`;
+const SECTION_TIPS: Record<string, string> = {
+  panoramica: "Ciao, sono <b>Bit</b>! 👋 Qui vedi quanto sono pieni i tuoi dischi. Cliccane uno per scoprire cosa c'è dentro.",
+  dischi: "Clicca una cartella per entrarci. Spunta un file e ti dico se si può eliminare, oppure spostalo su un altro disco.",
+  pulizia: "Le voci con il pallino <span style='color:#4ade80'>verde</span> sono sicure: puoi pulirle senza pensarci.",
+  programmi: "I programmi in giallo non li usi da più di 6 mesi: sono i primi candidati da disinstallare.",
+  foto: "Ho già selezionato le copie peggiori: quella con ⭐ resta. Controlla le anteprime e premi «Sposta nel Cestino».",
+  suggerimenti: "Questi file sono grandi, vecchi o doppi. Spunta quelli che non ti servono: finiscono nel Cestino, quindi puoi sempre recuperarli.",
+  cestino: "Nel Cestino i file occupano ancora spazio! Se sei sicuro, eliminali per sempre. Se hai sbagliato, «Rimetti a posto».",
+  impostazioni: "Attiva la pulizia automatica e ci penso io, anche con il programma chiuso. 🤖",
+};
+let botTips: Tip[] = [];
+let botOpen = false;
+let botSeen = new Set<string>();
+
+function botRender(extra?: Tip) {
+  const el = document.querySelector<HTMLElement>("#bot")!;
+  const tips: Tip[] = extra ? [extra] : [{ text: SECTION_TIPS[current] ?? SECTION_TIPS.panoramica }, ...botTips];
+  const hasNews = botTips.some((t) => !botSeen.has(t.text));
+  el.innerHTML = `${botOpen ? `<div class="bot-bubble">
+      <button class="bot-x" title="Chiudi">✕</button>
+      ${tips.map((t, i) => `<div class="bot-tip">${t.text}${t.action ? `<button class="btn primary bot-act" data-i="${i}">${t.action[0]}</button>` : ""}</div>`).join("")}
+    </div>` : ""}
+    <button class="bot-body" title="Bit, il tuo assistente">${BOT_SVG}${!botOpen && hasNews ? `<span class="bot-badge">${botTips.length}</span>` : ""}</button>`;
+  el.querySelector<HTMLButtonElement>(".bot-body")!.onclick = () => { botOpen = !botOpen; if (botOpen) botTips.forEach((t) => botSeen.add(t.text)); botRender(); };
+  el.querySelector<HTMLButtonElement>(".bot-x")?.addEventListener("click", () => { botOpen = false; botRender(); });
+  el.querySelectorAll<HTMLButtonElement>(".bot-act").forEach((b) => (b.onclick = () => { tips[Number(b.dataset.i)].action![1](); botOpen = false; botRender(); }));
+}
+
+/** Bit dice qualcosa subito (es. il consiglio su un file selezionato). */
+function botSay(text: string, action?: [string, () => void]) {
+  botOpen = true;
+  botRender({ text, action });
+}
+
+/** Consiglio dell'esperto offline sull'ultimo elemento selezionato. */
+async function botAdvise(path: string) {
+  const [a] = await invoke<{ verdict: string; text: string }[]>("advise", { paths: [path] });
+  if (!a) return;
+  const face: Record<string, string> = { safe: "✅ Puoi eliminarlo.", caution: "🤔 Puoi, ma controlla.", keep: "⛔ Meglio non toccarlo.", unknown: "❓ Non lo conosco." };
+  const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+  botSay(`<b>${esc(name)}</b><br>${face[a.verdict] ?? ""} ${esc(a.text)}`);
+}
+
+/** Raccoglie i consigli importanti (dischi pieni, cache, Cestino...). */
+async function botCollect() {
+  const tips: Tip[] = [];
+  try {
+    const ds = await invoke<Drive[]>("list_drives");
+    for (const d of ds) {
+      const p = d.total ? ((d.total - d.free) / d.total) * 100 : 0;
+      if (p >= 90) tips.push({ text: `⚠️ Il disco <b>${esc(d.path.replace(/\\$/, ""))}</b> è pieno al ${p.toFixed(0)}%. Vediamo cosa occupa spazio?`, action: ["Esplora", () => { goTab("dischi"); openDrive(d.path); }] });
+    }
+    const h = await invoke<{ is_admin: boolean; recycle_bytes: number; hibernate_bytes: number }>("hidden_space");
+    if (h.recycle_bytes > 500e6) tips.push({ text: `🗑️ Nel Cestino ci sono ancora <b>${human(h.recycle_bytes)}</b>.`, action: ["Apri il Cestino", () => goTab("cestino", true)] });
+    const c = await invoke<{ size: number; safety: string; found: boolean }[]>("cache_report");
+    const safe = c.filter((r) => r.found && r.safety === "safe").reduce((a, r) => a + r.size, 0);
+    if (safe > 300e6) tips.push({ text: `🧹 Ho trovato <b>${human(safe)}</b> di file inutili che si possono pulire senza rischi.`, action: ["Pulisci", () => goTab("pulizia", true)] });
+    const st = await invoke<{ auto_clean: boolean }>("get_settings");
+    if (!st.auto_clean) tips.push({ text: "💡 Lo sapevi? Posso pulire da solo ogni settimana.", action: ["Attiva", () => goTab("impostazioni", true)] });
+  } catch { /* consigli facoltativi */ }
+  botTips = tips;
+  botRender();
+}
+botRender();
+setTimeout(botCollect, 1500);

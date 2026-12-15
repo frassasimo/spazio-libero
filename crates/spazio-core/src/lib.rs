@@ -1,11 +1,14 @@
 //! Motore di SpazioLibero: scansione, pulizia cache, suggerimenti, eliminazione sicura.
 //! Nessuna dipendenza dall'interfaccia, così si può testare da solo.
 
+pub mod advisor;
 pub mod category;
 pub mod cleaner;
 pub mod drives;
+pub mod mover;
 pub mod photos;
 pub mod programs;
+pub mod recycle;
 pub mod safety;
 pub mod scan;
 pub mod suggest;

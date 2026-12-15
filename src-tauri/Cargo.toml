@@ -1,6 +1,6 @@
 [package]
 name = "spaziolibero"
-version = "0.6.0"
+version = "0.7.0"
 description = "SpazioLibero: vedi cosa occupa il disco e libera spazio"
 authors = ["Simone"]
 edition = "2024"
@@ -28,6 +28,7 @@ ureq = { version = "2", default-features = false, features = ["json", "native-tl
 native-tls = "0.2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

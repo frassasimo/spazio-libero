@@ -234,6 +234,47 @@ pub fn remove(tree: &mut Node, root_path: &Path, target: &Path) -> bool {
     go(tree, &parts).is_some()
 }
 
+/// Aggiunge all'albero un elemento arrivato in `parent_dir` (es. dopo uno spostamento)
+/// e aggiorna le dimensioni. Restituisce false se la cartella non è nell'albero.
+pub fn insert(tree: &mut Node, root_path: &Path, parent_dir: &Path, node: Node) -> bool {
+    let Ok(rel) = parent_dir.strip_prefix(root_path) else { return false };
+    let parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    fn go(n: &mut Node, parts: &[String], node: Node) -> bool {
+        let (size, files) = (node.size, node.files);
+        let ok = match parts.split_first() {
+            None => {
+                n.children.push(node);
+                n.children.sort_unstable_by(|a, b| b.size.cmp(&a.size));
+                true
+            }
+            Some((first, rest)) => match n.children.iter_mut().find(|c| c.is_dir && eq_name(&c.name, first)) {
+                Some(child) => go(child, rest, node),
+                None => false,
+            },
+        };
+        if ok {
+            n.size += size;
+            n.files += files;
+        }
+        ok
+    }
+    go(tree, &parts, node)
+}
+
+/// Copia del nodo che corrisponde a `target` (file o cartella).
+pub fn take_copy(tree: &Node, root_path: &Path, target: &Path) -> Option<Node> {
+    let parent = target.parent()?;
+    let name = target.file_name()?.to_string_lossy();
+    let dir = find(tree, root_path, parent)?;
+    dir.children.iter().find(|c| eq_name(&c.name, &name)).cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,6 +324,19 @@ mod tests {
         write(&t.path().join("a/foto.jpg"), 50);
         let tree = scan(t.path(), &Progress::default());
         assert_eq!(categories(&tree), vec![(Category::Video, 500), (Category::Image, 50)]);
+    }
+
+    #[test]
+    fn insert_adds_sizes() {
+        let t = tempfile::tempdir().unwrap();
+        write(&t.path().join("a/x.bin"), 100);
+        write(&t.path().join("b/y.bin"), 10);
+        let mut tree = scan(t.path(), &Progress::default());
+        let moved = take_copy(&tree, t.path(), &t.path().join("a/x.bin")).unwrap();
+        assert!(remove(&mut tree, t.path(), &t.path().join("a/x.bin")));
+        assert!(insert(&mut tree, t.path(), &t.path().join("b"), moved));
+        assert_eq!(tree.size, 110);
+        assert_eq!(find(&tree, t.path(), &t.path().join("b")).unwrap().size, 110);
     }
 
     #[test]

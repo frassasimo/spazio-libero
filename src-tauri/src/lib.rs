@@ -164,6 +164,145 @@ fn dir_categories(path: String, state: State<'_, AppState>) -> Result<Vec<(spazi
     Ok(scan::categories(node))
 }
 
+#[derive(Clone, Serialize)]
+struct MoveProgress {
+    done: u64,
+    total: u64,
+    current: String,
+}
+
+/// Sposta file e cartelle in `dest` (creandola se manca e se la cartella sopra esiste).
+/// Aggiorna le analisi in memoria senza ricalcolare.
+#[tauri::command]
+async fn move_items(
+    paths: Vec<String>,
+    dest: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<spazio_core::mover::MoveOutcome>, String> {
+    use spazio_core::mover;
+    let dest = PathBuf::from(dest);
+    if !dest.is_dir() {
+        match dest.parent() {
+            Some(p) if p.is_dir() => std::fs::create_dir(&dest).map_err(|e| format!("Impossibile creare la cartella: {e}"))?,
+            _ => return Err("La cartella di destinazione non esiste".into()),
+        }
+    }
+    let srcs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    // copie dei nodi, per aggiornare le analisi dopo lo spostamento
+    let nodes: Vec<Option<scan::Node>> = {
+        let scans = state.scans.lock().unwrap();
+        srcs.iter()
+            .map(|p| root_for(&scans, p).and_then(|r| scan::take_copy(&scans[r], r, p)))
+            .collect()
+    };
+    let env = Env::from_system();
+    let total: u64 = srcs.iter().map(|p| mover::total_size(p)).sum();
+    let (app2, dest2) = (app.clone(), dest.clone());
+    let outcomes = tauri::async_runtime::spawn_blocking(move || {
+        let mut done = 0u64;
+        let mut last = Instant::now();
+        srcs.iter()
+            .map(|p| {
+                let current = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                mover::move_one(p, &dest2, &env, &mut |n| {
+                    done += n;
+                    if last.elapsed() > Duration::from_millis(150) {
+                        last = Instant::now();
+                        let _ = app2.emit("move-progress", MoveProgress { done, total, current: current.clone() });
+                    }
+                })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut scans = state.scans.lock().unwrap();
+    for (o, node) in outcomes.iter().zip(nodes) {
+        if !o.ok {
+            continue;
+        }
+        let from = PathBuf::from(&o.from);
+        let to = PathBuf::from(&o.to);
+        let roots: Vec<PathBuf> = scans.keys().cloned().collect();
+        for r in &roots {
+            let t = scans.get_mut(r).unwrap();
+            if spazio_core::safety::is_under(&from, r) {
+                scan::remove(t, r, &from);
+            }
+            if let Some(mut n) = node.clone() {
+                if spazio_core::safety::is_under(&dest, r) {
+                    n.name = to.file_name().unwrap_or_default().to_string_lossy().into_owned().into_boxed_str();
+                    if !scan::insert(t, r, &dest, n.clone()) {
+                        // la cartella nuova non era nell'albero: la aggiunge sotto la sua cartella
+                        if let (Some(parent), Some(dname)) = (dest.parent(), dest.file_name()) {
+                            let folder = scan::Node {
+                                name: dname.to_string_lossy().into_owned().into_boxed_str(),
+                                size: 0,
+                                is_dir: true,
+                                modified: 0,
+                                files: 0,
+                                children: vec![],
+                                unreadable: false,
+                            };
+                            if scan::insert(t, r, parent, folder) {
+                                scan::insert(t, r, &dest, n);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(outcomes)
+}
+
+#[tauri::command]
+async fn recycle_list() -> Vec<spazio_core::recycle::Trashed> {
+    spazio_core::recycle::list_in(&spazio_core::recycle::user_bins())
+}
+
+#[derive(Serialize)]
+struct RecycleResult {
+    id: String,
+    ok: bool,
+    message: String,
+}
+
+#[tauri::command]
+async fn recycle_restore(ids: Vec<String>) -> Vec<RecycleResult> {
+    ids.into_iter()
+        .map(|id| match spazio_core::recycle::restore(&id) {
+            Ok(to) => RecycleResult { id, ok: true, message: to },
+            Err(e) => RecycleResult { id, ok: false, message: e },
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn recycle_purge(ids: Vec<String>) -> Vec<RecycleResult> {
+    ids.into_iter()
+        .map(|id| match spazio_core::recycle::purge(&id) {
+            Ok(n) => RecycleResult { id, ok: true, message: n.to_string() },
+            Err(e) => RecycleResult { id, ok: false, message: e },
+        })
+        .collect()
+}
+
+/// Consigli dell'esperto offline per i percorsi indicati.
+#[tauri::command]
+fn advise(paths: Vec<String>) -> Vec<spazio_core::advisor::Advice> {
+    paths
+        .iter()
+        .map(|p| {
+            let p = PathBuf::from(p);
+            let is_dir = std::fs::symlink_metadata(&p).map(|m| m.is_dir()).unwrap_or(false);
+            spazio_core::advisor::advise(&p, is_dir)
+        })
+        .collect()
+}
+
 #[tauri::command]
 async fn cache_report() -> Vec<cleaner::CacheReport> {
     let env = Env::from_system();
@@ -311,6 +450,7 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .setup(move |app| {
             // Avvio pianificato: nessuna finestra, lavora e si chiude.
@@ -335,6 +475,11 @@ pub fn run() {
             cancel_scan,
             list_dir,
             dir_categories,
+            move_items,
+            recycle_list,
+            recycle_restore,
+            recycle_purge,
+            advise,
             cache_report,
             clean_caches,
             suggestions,

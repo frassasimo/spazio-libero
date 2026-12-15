@@ -20,7 +20,19 @@ pub struct Program {
     /// Ultimo avvio, dai file Prefetch di Windows (0 se sconosciuto: serve l'amministratore).
     pub last_used: u64,
     pub location: String,
+    /// Disco dove è installato, es. "C:\\" (vuoto se sconosciuto).
+    pub drive: String,
     pub can_uninstall: bool,
+}
+
+/// Lettera del disco da un percorso o da un comando ("\"D:\\Giochi\\unins.exe\" /S" -> "D:\\").
+pub fn drive_of(text: &str) -> Option<String> {
+    let b = text.as_bytes();
+    (0..b.len().saturating_sub(2)).find_map(|i| {
+        let ok = b[i].is_ascii_alphabetic() && b[i + 1] == b':' && b[i + 2] == b'\\'
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
+        ok.then(|| format!("{}:\\", (b[i] as char).to_ascii_uppercase()))
+    })
 }
 
 /// "20240131" -> secondi dal 1970 a mezzanotte UTC.
@@ -211,6 +223,9 @@ mod win {
                     size,
                     installed,
                     last_used: last_used_in(&loc, &prefetch),
+                    drive: drive_of(&r.location)
+                        .or_else(|| r.uninstall.as_deref().and_then(drive_of))
+                        .unwrap_or_default(),
                     location: r.location,
                     can_uninstall: r.uninstall.is_some(),
                 }
@@ -268,6 +283,13 @@ mod tests {
         assert_eq!(fix_msi_command("MsiExec.exe /I{ABC}"), "MsiExec.exe /X{ABC}");
         assert_eq!(fix_msi_command("MsiExec.exe /X{ABC}"), "MsiExec.exe /X{ABC}");
         assert_eq!(fix_msi_command("\"C:\\a\\unins000.exe\""), "\"C:\\a\\unins000.exe\"");
+    }
+
+    #[test]
+    fn drives_from_paths() {
+        assert_eq!(drive_of("D:\\Giochi\\x").as_deref(), Some("D:\\"));
+        assert_eq!(drive_of("\"e:\\a\\unins.exe\" /S").as_deref(), Some("E:\\"));
+        assert_eq!(drive_of("MsiExec.exe /X{A}"), None);
     }
 
     #[test]

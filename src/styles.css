@@ -37,8 +37,8 @@ body.collapsed aside { width: 68px; }
 body.collapsed aside .lbl, body.collapsed aside .mini { opacity: 0; pointer-events: none; }
 body.collapsed .logo { flex-direction: column; gap: 8px; }
 body.collapsed #collapse { margin: 0; transform: rotate(180deg); }
-body.collapsed aside .sidebtn { padding: 8px 0; justify-content: center; }
-body.collapsed aside .sidebtn .lbl { display: none; }
+body.collapsed aside button { padding: 10px 0; justify-content: center; gap: 0; }
+body.collapsed aside .lbl { display: none; }
 .logo span.mark { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
   background: linear-gradient(135deg, var(--sky2), var(--violet)); box-shadow: 0 4px 18px #38bdf855; }
 aside button { all: unset; cursor: pointer; padding: 10px 12px; border-radius: 10px; color: var(--muted);
@@ -175,7 +175,44 @@ select { font: inherit; background: var(--bg2); color: var(--text); border: 1px 
 .pitem .thumb img { width: 100%; height: 100%; object-fit: cover; }
 .pitem .nm { font-size: 12px; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.sidebtn { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-bottom: 8px; font-size: 12px; }
-aside button.sidebtn { box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); background: var(--card); }
-aside button.sidebtn.primary { background: linear-gradient(135deg, var(--sky2), #6366f1); border: none; font-weight: 600; }
-aside button.sidebtn:hover { filter: brightness(1.1); }
+
+/* Voci in basso del menu: stesso stile delle altre */
+aside button.upd { color: var(--sky); background: #38bdf81a; position: relative; }
+aside button.upd:hover { background: #38bdf833; }
+aside .dotnew { width: 8px; height: 8px; border-radius: 50%; background: var(--sky); box-shadow: 0 0 8px var(--sky); margin-left: auto; }
+body.collapsed aside .dotnew { position: absolute; top: 6px; right: 14px; margin: 0; }
+aside button:disabled { opacity: 1; }
+
+/* Spostamento su un altro disco */
+#trashbox { position: relative; }
+.actions-wrap { display: flex; gap: 8px; flex-wrap: wrap; }
+.movepanel { position: absolute; right: 0; top: calc(100% + 8px); z-index: 5; width: 320px; background: var(--card-hi);
+  border: 1px solid var(--line); border-radius: 14px; padding: 12px; box-shadow: 0 14px 40px #000c; animation: pop .15s ease both; }
+.mv-drive { all: unset; box-sizing: border-box; width: 100%; display: flex; gap: 12px; align-items: center; padding: 10px; border-radius: 10px; cursor: pointer; }
+.mv-drive:hover { background: var(--card); }
+.mv-main { display: flex; flex-direction: column; }
+.overlay { position: fixed; inset: 0; background: #0b1020cc; display: grid; place-items: center; z-index: 20; backdrop-filter: blur(3px); }
+
+.dbadge { display: inline-block; padding: 1px 7px; border-radius: 99px; background: #38bdf81f; color: var(--sky); margin-right: 6px; font-size: 11px; }
+.dbadge.hdd { background: #fbbf241f; color: var(--amber); }
+.dbadge.usb, .dbadge.sd { background: #a78bfa22; color: var(--violet); }
+
+/* Bit, il robottino assistente */
+#bot { position: fixed; right: 18px; bottom: 14px; z-index: 15; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.bot-body { all: unset; cursor: pointer; position: relative; animation: float 3.2s ease-in-out infinite; filter: drop-shadow(0 8px 18px #38bdf855); }
+.bot-body:hover { transform: scale(1.06); }
+.bot-eyes { animation: blink 4.5s infinite; transform-origin: 40px 38px; }
+.bot-ant { animation: glow 2s ease-in-out infinite; }
+.bot-badge { position: absolute; top: 2px; right: -2px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700;
+  border-radius: 99px; min-width: 18px; height: 18px; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--bg); }
+.bot-bubble { position: relative; width: 300px; background: var(--card-hi); border: 1px solid #38bdf866; border-radius: 16px 16px 4px 16px;
+  padding: 14px 14px 10px; box-shadow: 0 14px 40px #000c; animation: pop .2s ease both; font-size: 13px; line-height: 1.45; }
+.bot-tip { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.bot-tip:last-child { border-bottom: none; }
+.bot-act { display: block; margin-top: 8px; padding: 5px 12px; font-size: 12px; }
+.bot-x { all: unset; position: absolute; top: 6px; right: 10px; cursor: pointer; color: var(--muted); font-size: 12px; }
+.bot-x:hover { color: var(--text); }
+@keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+@keyframes glow { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+main { padding-bottom: 110px; }
