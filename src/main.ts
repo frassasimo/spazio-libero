@@ -1,23 +1,33 @@
-// Interfaccia provvisoria di SpazioLibero: serve a provare le funzioni.
-// La grafica definitiva arriverà dopo.
+// Interfaccia di SpazioLibero (tema scuro).
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 type Drive = { path: string; label: string; total: number; free: number; kind: string; file_system: string };
 type Item = { name: string; path: string; size: number; is_dir: boolean; modified: number; files: number; category: string; share: number; unreadable: boolean };
+type ScanInfo = { root: string; size: number; files: number };
 type CacheReport = { id: string; name: string; description: string; safety: "safe" | "caution"; needs_admin: boolean; close_app: string | null; size: number; files: number; found: boolean };
 type CleanResult = { id: string; freed: number; deleted_files: number; skipped_files: number };
 type Suggestion = { kind: string; path: string; size: number; modified: number; category: string; reason: string; group: number | null };
 type DeleteOutcome = { path: string; ok: boolean; message: string };
 
 const app = document.querySelector<HTMLElement>("#app")!;
-const ICONS: Record<string, string> = {
-  folder: "📁", video: "🎬", image: "🖼️", audio: "🎵", document: "📄",
-  archive: "🗜️", app: "⚙️", temp: "🧹", other: "📦",
+
+// Icona e colore per categoria
+const CAT: Record<string, { ic: string; color: string; label: string }> = {
+  folder: { ic: "📁", color: "#38bdf8", label: "Cartelle" },
+  video: { ic: "🎬", color: "#f472b6", label: "Video" },
+  image: { ic: "🖼️", color: "#a78bfa", label: "Foto" },
+  audio: { ic: "🎵", color: "#fb923c", label: "Musica" },
+  document: { ic: "📄", color: "#4ade80", label: "Documenti" },
+  archive: { ic: "🗜️", color: "#facc15", label: "Archivi" },
+  app: { ic: "⚙️", color: "#60a5fa", label: "Programmi" },
+  temp: { ic: "🧹", color: "#f87171", label: "Temporanei" },
+  other: { ic: "📦", color: "#94a3b8", label: "Altro" },
 };
+const cat = (c: string) => CAT[c] ?? CAT.other;
 const KINDS: Record<string, string> = {
-  old_download: "Installer vecchi in Download", large_file: "File molto grandi",
-  old_file: "File vecchi e pesanti", duplicate: "Copie identiche",
+  old_download: "📥 Installer vecchi in Download", large_file: "🐘 File molto grandi",
+  old_file: "🕸️ File vecchi e pesanti", duplicate: "👯 Copie identiche",
 };
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -28,112 +38,205 @@ function human(b: number): string {
   if (b >= 1e3) return (b / 1e3).toFixed(0) + " KB";
   return b + " B";
 }
+const num = (n: number) => n.toLocaleString("it-IT");
 const date = (s: number) => (s ? new Date(s * 1000).toLocaleDateString("it-IT") : "?");
+const norm = (p: string) => p.replace(/[\\/]+$/, "").toLowerCase();
 function toast(msg: string) {
   const t = document.querySelector<HTMLElement>("#toast")!;
   t.textContent = msg; t.hidden = false;
-  setTimeout(() => (t.hidden = true), 5000);
+  clearTimeout((toast as any).h);
+  (toast as any).h = setTimeout(() => (t.hidden = true), 5000);
 }
 
 // ---------- stato ----------
-let scannedRoot: string | null = null;
-let currentDir: string | null = null;
-let scanning = false;
+let current = "dischi";
+let drives: Drive[] = [];
+let scans: ScanInfo[] = [];                 // analisi in memoria
+let scanning: string | null = null;         // radice in analisi
+let progress = { files: 0, bytes: 0 };
+let view: { kind: "home" } | { kind: "scan" } | { kind: "dir"; dir: string } = { kind: "home" };
+const history: string[] = [];               // cartelle visitate, per "Indietro"
+const lastDir = new Map<string, string>();  // ultima cartella aperta per ogni disco
 const selected = new Set<string>();
 
+const scanFor = (path: string) => scans.find((s) => norm(s.root) === norm(path));
+const rootOf = (dir: string) =>
+  scans.filter((s) => norm(dir) === norm(s.root) || norm(dir).startsWith(norm(s.root) + "\\") || norm(dir).startsWith(norm(s.root) + "/"))
+    .sort((a, b) => b.root.length - a.root.length)[0]?.root;
+
+async function refreshScans() {
+  scans = await invoke<ScanInfo[]>("scanned");
+  scanning = await invoke<string | null>("scanning");
+  updateSideStatus();
+}
+function updateSideStatus() {
+  const el = document.querySelector<HTMLElement>("#scanstatus")!;
+  el.innerHTML = scanning ? `<span style="color:var(--sky)">● Analisi di ${esc(scanning)}…</span>` : "";
+}
+
 // ---------- Dischi ----------
-async function showDrives() {
-  if (scanning) return showScanning(0, 0);
-  if (scannedRoot && currentDir) return showDir(currentDir);
-  const drives = await invoke<Drive[]>("list_drives");
-  const kind: Record<string, string> = { fixed: "Disco interno", removable: "Rimovibile (USB)", network: "Rete", cdrom: "CD/DVD", unknown: "" };
-  app.innerHTML = `<h2>Scegli un disco da analizzare</h2><div class="drives">${drives.map((d) => {
+async function showHome() {
+  view = { kind: "home" };
+  drives = await invoke<Drive[]>("list_drives");
+  await refreshScans();
+  const kind: Record<string, string> = { fixed: "Disco interno", removable: "USB / esterno", network: "Rete", cdrom: "CD/DVD", unknown: "" };
+  const custom = scans.filter((s) => !drives.some((d) => norm(d.path) === norm(s.root)));
+  app.innerHTML = `<h2>I tuoi dischi</h2><div class="sub">Clicca un disco per vedere cosa occupa spazio. Le analisi restano in memoria: puoi tornare quando vuoi senza ricalcolare.</div>
+  <div class="drives">${drives.map((d) => {
     const used = d.total - d.free, pct = d.total ? (used / d.total) * 100 : 0;
-    return `<div class="card" data-path="${esc(d.path)}">
-      <div style="font-size:28px">${d.kind === "removable" ? "🔌" : "💽"}</div>
-      <strong>${esc(d.label || "Disco")} (${esc(d.path)})</strong>
-      <div class="muted">${kind[d.kind] ?? ""} ${esc(d.file_system)}</div>
-      <div class="bar ${pct > 90 ? "full" : ""}"><div style="width:${pct}%"></div></div>
-      <div>${human(d.free)} liberi su ${human(d.total)}</div></div>`;
-  }).join("")}</div>
-  <div class="toolbar"><span class="muted">Oppure una cartella:</span><input id="custom" placeholder="C:\\Users\\..." size="40"><button id="go">Analizza</button></div>`;
-  app.querySelectorAll<HTMLElement>(".card").forEach((c) => (c.onclick = () => startScan(c.dataset.path!)));
+    const done = scanFor(d.path), running = scanning && norm(scanning) === norm(d.path);
+    return `<div class="drive" data-path="${esc(d.path)}">
+      ${running ? `<span class="badge run">● analisi…</span>` : done ? `<span class="badge">✓ analizzato</span>` : ""}
+      <div class="top"><div class="ico">${d.kind === "removable" ? "🔌" : d.kind === "network" ? "🌐" : "💽"}</div>
+        <div><div class="name">${esc(d.label || "Disco locale")} (${esc(d.path.replace(/\\$/, ""))})</div>
+        <div class="muted">${kind[d.kind] ?? ""} · ${esc(d.file_system)}</div></div></div>
+      <div class="usage ${pct > 90 ? "full" : ""}"><div style="width:${pct}%"></div></div>
+      <div class="usage-row"><span>${human(used)} usati</span><span><b style="color:var(--text)">${human(d.free)}</b> liberi di ${human(d.total)}</span></div>
+      ${done ? `<div class="actions"><button class="btn primary" data-open>Apri</button><button class="btn" data-rescan>↻ Rianalizza</button></div>` : ""}
+    </div>`;
+  }).join("")}
+  ${custom.map((s) => `<div class="drive" data-path="${esc(s.root)}"><span class="badge">✓ analizzato</span>
+      <div class="top"><div class="ico">📁</div><div><div class="name" style="overflow-wrap:anywhere">${esc(s.root)}</div>
+      <div class="muted">${human(s.size)} · ${num(s.files)} file</div></div></div>
+      <div class="actions"><button class="btn primary" data-open>Apri</button><button class="btn" data-rescan>↻ Rianalizza</button></div></div>`).join("")}
+  </div>
+  <div class="toolbar" style="margin-top:22px"><span class="muted">Oppure analizza una cartella:</span>
+    <input type="text" id="custom" placeholder="C:\\Users\\..." size="40"><button class="btn" id="go">Analizza</button></div>`;
+
+  app.querySelectorAll<HTMLElement>(".drive").forEach((c) => {
+    const path = c.dataset.path!;
+    c.onclick = () => openDrive(path);
+    c.querySelector<HTMLElement>("[data-rescan]")?.addEventListener("click", (e) => { e.stopPropagation(); startScan(path); });
+  });
   app.querySelector<HTMLButtonElement>("#go")!.onclick = () => {
     const v = app.querySelector<HTMLInputElement>("#custom")!.value.trim();
-    if (v) startScan(v);
+    if (v) openDrive(v);
   };
+}
+
+function openDrive(path: string) {
+  if (scanning && norm(scanning) === norm(path)) return showScan();
+  const s = scanFor(path);
+  if (s) { history.length = 0; return showDir(lastDir.get(norm(s.root)) ?? s.root, false); }
+  startScan(path);
 }
 
 async function startScan(path: string) {
   try {
     await invoke("start_scan", { path });
-    scanning = true; selected.clear();
-    showScanning(0, 0);
+    scanning = path; progress = { files: 0, bytes: 0 };
+    updateSideStatus();
+    showScan();
   } catch (e) { toast(String(e)); }
 }
 
-function showScanning(files: number, bytes: number) {
-  if (current !== "dischi") return;
-  app.innerHTML = `<h2>Analisi in corso…</h2>
-    <p>${files.toLocaleString("it-IT")} file trovati, ${human(bytes)}</p>
-    <button id="stop">Annulla</button>`;
+function showScan() {
+  view = { kind: "scan" };
+  if (!scanning) return showHome();
+  const d = drives.find((x) => norm(x.path) === norm(scanning!));
+  const used = d ? d.total - d.free : 0;
+  const pct = used ? Math.min(99, (progress.bytes / used) * 100) : 0;
+  app.innerHTML = `<h2>Analisi di ${esc(scanning)}</h2><div class="sub">Puoi tornare ai dischi: l'analisi continua in sottofondo.</div>
+    <div class="scanbox">
+      <div class="bignum">${used ? pct.toFixed(0) + "%" : human(progress.bytes)}</div>
+      <div class="loader ${used ? "" : "indet"}"><div style="width:${pct}%"></div></div>
+      <div class="muted">${num(progress.files)} file trovati · ${human(progress.bytes)}${used ? ` di circa ${human(used)}` : ""}</div>
+      <div class="toolbar" style="margin-top:16px"><button class="btn" id="back">← Dischi</button><button class="btn" id="stop">Annulla analisi</button></div>
+    </div>`;
   app.querySelector<HTMLButtonElement>("#stop")!.onclick = () => invoke("cancel_scan");
+  app.querySelector<HTMLButtonElement>("#back")!.onclick = showHome;
 }
 
-listen<{ files: number; bytes: number }>("scan-progress", (e) => {
-  if (scanning) showScanning(e.payload.files, e.payload.bytes);
+listen<{ root: string; files: number; bytes: number }>("scan-progress", (e) => {
+  if (!scanning || norm(e.payload.root) !== norm(scanning)) return;
+  progress = e.payload;
+  if (current !== "dischi" || view.kind !== "scan") return;
+  // aggiorna solo i numeri, senza ridisegnare (la barra scorre fluida)
+  const d = drives.find((x) => norm(x.path) === norm(scanning!));
+  const used = d ? d.total - d.free : 0;
+  const pct = used ? Math.min(99, (progress.bytes / used) * 100) : 0;
+  const big = app.querySelector<HTMLElement>(".bignum"), bar = app.querySelector<HTMLElement>(".loader > div"), m = app.querySelector<HTMLElement>(".scanbox .muted");
+  if (big) big.textContent = used ? pct.toFixed(0) + "%" : human(progress.bytes);
+  if (bar) bar.style.width = pct + "%";
+  if (m) m.textContent = `${num(progress.files)} file trovati · ${human(progress.bytes)}${used ? ` di circa ${human(used)}` : ""}`;
 });
-listen<{ root: string; size: number; files: number; seconds: number; cancelled: boolean }>("scan-done", (e) => {
-  scanning = false;
-  if (e.payload.cancelled) { scannedRoot = currentDir = null; showDrives(); return; }
-  scannedRoot = currentDir = e.payload.root;
-  toast(`Analisi completata: ${e.payload.files.toLocaleString("it-IT")} file, ${human(e.payload.size)} in ${e.payload.seconds.toFixed(1)} s`);
-  if (current === "dischi") showDir(e.payload.root);
+listen<{ root: string; size: number; files: number; seconds: number; cancelled: boolean }>("scan-done", async (e) => {
+  await refreshScans();
+  if (e.payload.cancelled) { toast("Analisi annullata"); if (current === "dischi" && view.kind === "scan") showHome(); return; }
+  toast(`✓ Analisi di ${e.payload.root} completata: ${num(e.payload.files)} file, ${human(e.payload.size)} in ${e.payload.seconds.toFixed(1)} s`);
+  lastDir.delete(norm(e.payload.root));
+  if (current === "dischi" && view.kind === "scan") { history.length = 0; showDir(e.payload.root, false); }
+  else if (current === "dischi" && view.kind === "home") showHome();
 });
 
-function crumbs(dir: string): string {
-  const root = scannedRoot!;
+function crumbs(root: string, dir: string): string {
   const rest = dir.slice(root.length).split(/[\\/]/).filter(Boolean);
   let acc = root;
-  const parts = [`<a data-dir="${esc(root)}">${esc(root)}</a>`];
-  for (const r of rest) {
+  const parts = [`<span class="crumb ${rest.length ? "" : "last"}" data-dir="${esc(root)}">💽 ${esc(root)}</span>`];
+  rest.forEach((r, i) => {
     acc = acc.replace(/[\\/]$/, "") + "\\" + r;
-    parts.push(`<a data-dir="${esc(acc)}">${esc(r)}</a>`);
-  }
-  return `<div class="crumbs"><button id="newscan">↩ Altro disco</button> ${parts.join(" › ")}</div>`;
+    parts.push(`<span class="sep">›</span><span class="crumb ${i === rest.length - 1 ? "last" : ""}" data-dir="${esc(acc)}">${esc(r)}</span>`);
+  });
+  return parts.join("");
 }
 
-async function showDir(dir: string) {
-  currentDir = dir;
+async function showDir(dir: string, push = true) {
+  const root = rootOf(dir);
+  if (!root) return showHome();
   let items: Item[];
   try { items = await invoke<Item[]>("list_dir", { path: dir }); }
   catch (e) { toast(String(e)); return; }
+  if (push && view.kind === "dir" && view.dir !== dir) history.push(view.dir);
+  view = { kind: "dir", dir };
+  lastDir.set(norm(root), dir);
+
   const total = items.reduce((a, i) => a + i.size, 0);
-  app.innerHTML = `${crumbs(dir)}
-    <div class="toolbar"><strong>${human(total)}</strong><span class="muted">${items.length} elementi, dal più pesante</span>
-    <span style="flex:1"></span><span id="trashbox"></span></div>
-    <div class="grid">${items.slice(0, 500).map((i) => `
-      <div class="tile ${i.is_dir ? "dir" : ""} ${selected.has(i.path) ? "sel" : ""}" data-path="${esc(i.path)}" data-dir="${i.is_dir}" title="${esc(i.path)}">
-        <input type="checkbox" ${selected.has(i.path) ? "checked" : ""} title="Seleziona per eliminare">
-        <div class="ic">${i.unreadable ? "🔒" : ICONS[i.category] ?? "📦"}</div>
+  const byCat = new Map<string, number>();
+  items.forEach((i) => byCat.set(i.category, (byCat.get(i.category) ?? 0) + i.size));
+  const cats = [...byCat.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+
+  app.innerHTML = `<div class="navbar">
+      <button class="btn" id="back" ${history.length ? "" : "disabled"}>← Indietro</button>
+      <button class="btn" id="up" ${norm(dir) === norm(root) ? "disabled" : ""}>↑ Su</button>
+      <button class="btn" id="home">💽 Dischi</button>
+      <span style="width:6px"></span>${crumbs(root, dir)}
+    </div>
+    <div class="summary"><span class="bignum">${human(total)}</span><span class="muted">${num(items.length)} elementi · dal più pesante</span>
+      <span style="flex:1"></span><span id="trashbox"></span></div>
+    <div class="catbar">${cats.map(([c, v]) => `<div title="${cat(c).label}: ${human(v)}" style="width:${(v / Math.max(total, 1)) * 100}%;background:${cat(c).color}"></div>`).join("")}</div>
+    <div class="legend">${cats.slice(0, 7).map(([c, v]) => `<span><i style="background:${cat(c).color}"></i>${cat(c).label} ${human(v)}</span>`).join("")}</div>
+    <div class="grid">${items.slice(0, 400).map((i, n) => {
+      const c = cat(i.category);
+      return `<div class="tile ${i.is_dir ? "dir" : ""} ${selected.has(i.path) ? "sel" : ""}" data-path="${esc(i.path)}" data-dir="${i.is_dir}" title="${esc(i.path)}" style="animation-delay:${Math.min(n, 30) * 12}ms">
+        <input type="checkbox" ${selected.has(i.path) ? "checked" : ""} title="Seleziona per spostare nel Cestino">
+        <div class="ic" style="background:${c.color}22;box-shadow:inset 0 0 0 1px ${c.color}44">${i.unreadable ? "🔒" : c.ic}</div>
         <div class="nm">${esc(i.name)}</div>
         <div class="sz">${human(i.size)}</div>
-        <div class="pc">${(i.share * 100).toFixed(1)}%${i.is_dir ? ` · ${i.files.toLocaleString("it-IT")} file` : ""}</div>
-      </div>`).join("")}</div>
-    ${items.length > 500 ? `<p class="muted">Mostrati i 500 elementi più grandi su ${items.length}.</p>` : ""}`;
-  app.querySelector<HTMLButtonElement>("#newscan")!.onclick = () => { scannedRoot = currentDir = null; selected.clear(); showDrives(); };
-  app.querySelectorAll<HTMLElement>(".crumbs a").forEach((a) => (a.onclick = () => showDir(a.dataset.dir!)));
+        <div class="pc">${(i.share * 100).toFixed(1)}%${i.is_dir ? ` · ${num(i.files)} file` : ` · ${date(i.modified)}`}</div>
+        <div class="share"><div style="width:${Math.max(i.share * 100, 1)}%;background:${c.color}"></div></div>
+      </div>`;
+    }).join("")}</div>
+    ${items.length > 400 ? `<p class="muted">Mostrati i 400 elementi più grandi su ${num(items.length)}.</p>` : ""}
+    ${items.length === 0 ? `<p class="muted">Cartella vuota.</p>` : ""}`;
+
+  app.querySelector<HTMLButtonElement>("#back")!.onclick = () => { const p = history.pop(); if (p) showDir(p, false); };
+  app.querySelector<HTMLButtonElement>("#up")!.onclick = () => {
+    const parent = dir.replace(/[\\/]+$/, "").replace(/[\\/][^\\/]*$/, "");
+    showDir(norm(parent).length < norm(root).length ? root : parent);
+  };
+  app.querySelector<HTMLButtonElement>("#home")!.onclick = showHome;
+  app.querySelectorAll<HTMLElement>(".crumb").forEach((a) => (a.onclick = () => showDir(a.dataset.dir!)));
   app.querySelectorAll<HTMLElement>(".tile").forEach((t) => {
     const cb = t.querySelector("input")!;
     cb.onclick = (ev) => { ev.stopPropagation(); toggle(t.dataset.path!, cb.checked); t.classList.toggle("sel", cb.checked); };
     if (t.dataset.dir === "true") t.onclick = () => showDir(t.dataset.path!);
   });
-  renderTrashBox(() => showDir(dir));
+  renderTrashBox(() => showDir(dir, false));
 }
 
 function toggle(path: string, on: boolean) {
   on ? selected.add(path) : selected.delete(path);
-  renderTrashBox(() => currentDir && showDir(currentDir));
+  renderTrashBox(() => view.kind === "dir" && showDir(view.dir, false));
 }
 
 /** Pulsante "Sposta nel Cestino" con conferma in due passaggi. */
@@ -141,9 +244,9 @@ function renderTrashBox(after: () => void) {
   const box = document.querySelector<HTMLElement>("#trashbox");
   if (!box) return;
   if (selected.size === 0) { box.innerHTML = ""; return; }
-  box.innerHTML = `<button class="danger" id="trash">🗑️ Sposta nel Cestino (${selected.size})</button>`;
+  box.innerHTML = `<button class="btn danger" id="trash">🗑️ Sposta nel Cestino (${selected.size})</button>`;
   box.querySelector<HTMLButtonElement>("#trash")!.onclick = () => {
-    box.innerHTML = `Spostare ${selected.size} elementi nel Cestino? <button class="danger" id="yes">Sì</button> <button id="no">No</button>`;
+    box.innerHTML = `Spostare ${selected.size} elementi nel Cestino? <button class="btn danger" id="yes">Sì</button> <button class="btn" id="no">No</button>`;
     box.querySelector<HTMLButtonElement>("#no")!.onclick = () => renderTrashBox(after);
     box.querySelector<HTMLButtonElement>("#yes")!.onclick = async () => {
       const out = await invoke<DeleteOutcome[]>("move_to_trash", { paths: [...selected] });
@@ -151,6 +254,7 @@ function renderTrashBox(after: () => void) {
       const ok = out.filter((o) => o.ok).length;
       const bad = out.filter((o) => !o.ok);
       toast(`${ok} spostati nel Cestino.` + (bad.length ? ` ${bad.length} non spostati: ${bad[0].message}` : ""));
+      await refreshScans();
       after();
     };
   };
@@ -158,20 +262,19 @@ function renderTrashBox(after: () => void) {
 
 // ---------- Pulizia cache ----------
 async function showCleaner() {
-  app.innerHTML = `<h2>Pulizia cache</h2><p>Misuro le cache… (non elimino nulla)</p>`;
+  app.innerHTML = `<h2>Pulizia cache</h2><div class="sub">Misuro le cache… non elimino nulla.</div><div class="loader indet"><div></div></div>`;
   const reports = (await invoke<CacheReport[]>("cache_report")).filter((r) => r.found);
+  if (current !== "pulizia") return;
   const total = reports.reduce((a, r) => a + r.size, 0);
-  app.innerHTML = `<h2>Pulizia cache</h2>
-    <p>Puoi liberare fino a <strong>${human(total)}</strong>. Le voci verdi sono sicure; le gialle hanno un piccolo effetto (spiegato sotto).
-    Le cache si eliminano definitivamente, perché i programmi le ricreano da soli.</p>
-    <table><tr><th></th><th>Cosa</th><th class="num">Spazio</th></tr>
-    ${reports.map((r) => `<tr>
-      <td><input type="checkbox" data-id="${r.id}" ${r.safety === "safe" && r.size > 0 ? "checked" : ""} ${r.size === 0 ? "disabled" : ""}></td>
-      <td><span class="${r.safety}">●</span> <strong>${esc(r.name)}</strong><div class="muted">${esc(r.description)}
-        ${r.close_app ? ` Chiudi ${esc(r.close_app)} prima di pulire.` : ""}${r.needs_admin ? " Richiede l'amministratore per pulire tutto." : ""}</div></td>
-      <td class="num">${human(r.size)}<div class="muted">${r.files.toLocaleString("it-IT")} file</div></td></tr>`).join("")}
-    </table>
-    <div class="toolbar"><button class="primary" id="clean">🧹 Pulisci le voci selezionate</button><button id="remeasure">Rimisura</button></div>`;
+  app.innerHTML = `<h2>Pulizia cache</h2><div class="sub">Le cache si eliminano definitivamente: i programmi le ricreano da soli.</div>
+    <div class="hero"><div><div class="muted">Puoi liberare fino a</div><div class="bignum">${human(total)}</div></div>
+      <span style="flex:1"></span><button class="btn primary" id="clean">🧹 Pulisci selezionate</button><button class="btn" id="remeasure">↻ Rimisura</button></div>
+    <div class="muted" style="margin-bottom:10px"><span class="dot safe" style="display:inline-block"></span> sicuro &nbsp; <span class="dot caution" style="display:inline-block"></span> piccolo effetto, leggi la descrizione</div>
+    <div class="list">${reports.map((r) => `<label class="row">
+      <input type="checkbox" data-id="${r.id}" ${r.safety === "safe" && r.size > 0 ? "checked" : ""} ${r.size === 0 ? "disabled" : ""}>
+      <span class="dot ${r.safety}"></span>
+      <div class="main"><div class="t">${esc(r.name)}</div><div class="muted">${esc(r.description)}${r.close_app ? ` Chiudi ${esc(r.close_app)} prima di pulire.` : ""}${r.needs_admin ? " Serve l'amministratore per pulire tutto." : ""}</div></div>
+      <div class="num">${human(r.size)}<div class="muted">${num(r.files)} file</div></div></label>`).join("")}</div>`;
   app.querySelector<HTMLButtonElement>("#remeasure")!.onclick = showCleaner;
   app.querySelector<HTMLButtonElement>("#clean")!.onclick = async () => {
     const ids = [...app.querySelectorAll<HTMLInputElement>("input[data-id]:checked")].map((i) => i.dataset.id!);
@@ -180,44 +283,57 @@ async function showCleaner() {
     const res = await invoke<CleanResult[]>("clean_caches", { ids });
     const freed = res.reduce((a, r) => a + r.freed, 0);
     const skipped = res.reduce((a, r) => a + r.skipped_files, 0);
-    toast(`Liberati ${human(freed)}.` + (skipped ? ` ${skipped} file saltati perché in uso o protetti.` : ""));
+    toast(`✓ Liberati ${human(freed)}.` + (skipped ? ` ${num(skipped)} file saltati perché in uso o protetti.` : ""));
     showCleaner();
   };
 }
 
 // ---------- Suggerimenti ----------
+let suggRoot: string | null = null;
 async function showSuggestions() {
-  if (!scannedRoot) {
-    app.innerHTML = `<h2>Suggerimenti</h2><p>Prima analizza un disco dalla scheda <strong>Dischi</strong>.</p>`;
+  await refreshScans();
+  if (!scans.length) {
+    app.innerHTML = `<h2>Suggerimenti</h2><div class="sub">Prima analizza un disco dalla sezione <b>Dischi</b>.</div>`;
     return;
   }
-  app.innerHTML = `<h2>Suggerimenti</h2><p>Cerco file grandi, vecchi e copie identiche… (le copie richiedono qualche secondo in più)</p>`;
+  if (!suggRoot || !scanFor(suggRoot)) suggRoot = scans[0].root;
+  const picker = `<select id="root">${scans.map((s) => `<option ${s.root === suggRoot ? "selected" : ""}>${esc(s.root)}</option>`).join("")}</select>`;
+  app.innerHTML = `<h2>Suggerimenti</h2><div class="sub">Cerco file grandi, vecchi e copie identiche… le copie richiedono qualche secondo.</div>${picker}<div class="loader indet"><div></div></div>`;
   let list: Suggestion[];
-  try { list = await invoke<Suggestion[]>("suggestions"); } catch (e) { app.innerHTML = esc(String(e)); return; }
+  try { list = await invoke<Suggestion[]>("suggestions", { root: suggRoot }); } catch (e) { toast(String(e)); return; }
+  if (current !== "suggerimenti") return;
   const groups = Object.keys(KINDS).map((k) => [k, list.filter((s) => s.kind === k)] as const).filter(([, v]) => v.length);
-  app.innerHTML = `<h2>Suggerimenti per ${esc(scannedRoot)}</h2>
-    <p class="muted">Niente viene eliminato senza la tua conferma, e tutto va nel Cestino. File di sistema e programmi sono esclusi.</p>
-    <div class="toolbar"><span id="trashbox"></span></div>
+  const total = list.reduce((a, s) => a + s.size, 0);
+  app.innerHTML = `<h2>Suggerimenti</h2><div class="sub">Niente viene eliminato senza conferma, e tutto va nel Cestino. Sistema e programmi sono esclusi.</div>
+    <div class="toolbar">${picker}<span style="flex:1"></span><span id="trashbox"></span></div>
+    <div class="hero"><div><div class="muted">Spazio che potresti recuperare</div><div class="bignum">${human(total)}</div></div></div>
     ${groups.length ? "" : "<p>Nessun suggerimento: il disco è in ordine 👍</p>"}
-    ${groups.map(([k, v]) => `<h3>${KINDS[k]} — ${human(v.reduce((a, s) => a + s.size, 0))}</h3>
-      <table>${v.map((s) => `<tr>
-        <td><input type="checkbox" data-path="${esc(s.path)}" ${selected.has(s.path) ? "checked" : ""}></td>
-        <td>${ICONS[s.category] ?? "📦"} ${esc(s.path)}<div class="muted">${esc(s.reason)} · modificato il ${date(s.modified)}</div></td>
-        <td class="num">${human(s.size)}</td></tr>`).join("")}</table>`).join("")}`;
+    ${groups.map(([k, v]) => `<h3>${KINDS[k]} · ${human(v.reduce((a, s) => a + s.size, 0))}</h3>
+      <div class="list">${v.map((s) => `<label class="row">
+        <input type="checkbox" data-path="${esc(s.path)}" ${selected.has(s.path) ? "checked" : ""}>
+        <span style="font-size:20px">${cat(s.category).ic}</span>
+        <div class="main"><div class="t">${esc(s.path)}</div><div class="muted">${esc(s.reason)} · modificato il ${date(s.modified)}</div></div>
+        <div class="num">${human(s.size)}</div></label>`).join("")}</div>`).join("")}`;
+  app.querySelector<HTMLSelectElement>("#root")!.onchange = (e) => { suggRoot = (e.target as HTMLSelectElement).value; showSuggestions(); };
   app.querySelectorAll<HTMLInputElement>("input[data-path]").forEach((cb) => {
-    cb.onclick = () => { cb.checked ? selected.add(cb.dataset.path!) : selected.delete(cb.dataset.path!); renderTrashBox(showSuggestions); };
+    cb.onchange = () => { cb.checked ? selected.add(cb.dataset.path!) : selected.delete(cb.dataset.path!); renderTrashBox(showSuggestions); };
   });
   renderTrashBox(showSuggestions);
 }
 
-// ---------- schede ----------
-let current = "dischi";
-const views: Record<string, () => void> = { dischi: showDrives, pulizia: showCleaner, suggerimenti: showSuggestions };
-document.querySelectorAll<HTMLButtonElement>("nav button").forEach((b) => {
+// ---------- sezioni ----------
+function showDischi() {
+  // Tornando alla sezione si ritrova la pagina dov'eri.
+  if (view.kind === "scan" && scanning) return showScan();
+  if (view.kind === "dir") return showDir(view.dir, false);
+  showHome();
+}
+const views: Record<string, () => void> = { dischi: showDischi, pulizia: showCleaner, suggerimenti: showSuggestions };
+document.querySelectorAll<HTMLButtonElement>("aside button").forEach((b) => {
   b.onclick = () => {
     current = b.dataset.tab!;
-    document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("active", x === b));
+    document.querySelectorAll("aside button").forEach((x) => x.classList.toggle("active", x === b));
     views[current]();
   };
 });
-showDrives();
+showHome();

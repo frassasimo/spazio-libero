@@ -3,28 +3,59 @@
 use rayon::prelude::*;
 use serde::Serialize;
 use spazio_core::{cleaner, drives, safety::Env, scan, suggest};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
-#[derive(Default)]
-struct Scanned {
-    root: PathBuf,
-    tree: Option<scan::Node>,
-}
-
+/// Analisi già fatte, una per disco o cartella: si naviga senza ricalcolare.
 #[derive(Default)]
 struct AppState {
-    scanned: Mutex<Scanned>,
+    scans: Mutex<HashMap<PathBuf, scan::Node>>,
+    scanning: Mutex<Option<String>>,
     progress: Mutex<Option<Arc<scan::Progress>>>,
 }
 
 #[derive(Clone, Serialize)]
 struct ProgressEvent {
+    root: String,
     files: u64,
     bytes: u64,
+}
+
+/// La radice analizzata che contiene `path` (la più specifica).
+fn root_for<'a>(scans: &'a HashMap<PathBuf, scan::Node>, path: &Path) -> Option<&'a PathBuf> {
+    scans
+        .keys()
+        .filter(|r| spazio_core::safety::is_under(path, r))
+        .max_by_key(|r| r.as_os_str().len())
+}
+
+#[derive(Clone, Serialize)]
+struct ScanInfo {
+    root: String,
+    size: u64,
+    files: u64,
+}
+
+/// Elenco delle analisi già in memoria.
+#[tauri::command]
+fn scanned(state: State<'_, AppState>) -> Vec<ScanInfo> {
+    state
+        .scans
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(r, t)| ScanInfo { root: r.to_string_lossy().into_owned(), size: t.size, files: t.files })
+        .collect()
+}
+
+/// Analisi in corso, se c'è.
+#[tauri::command]
+fn scanning(state: State<'_, AppState>) -> Option<String> {
+    state.scanning.lock().unwrap().clone()
 }
 
 #[derive(Clone, Serialize)]
@@ -56,17 +87,20 @@ fn start_scan(path: String, app: AppHandle, state: State<'_, AppState>) -> Resul
         }
         *slot = Some(progress.clone());
     }
+    *state.scanning.lock().unwrap() = Some(path.clone());
 
     std::thread::spawn(move || {
         let start = Instant::now();
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             let (p, d, app) = (progress.clone(), done.clone(), app.clone());
+            let root_s = root.to_string_lossy().into_owned();
             std::thread::spawn(move || {
                 while !d.load(Ordering::Relaxed) {
                     let _ = app.emit(
                         "scan-progress",
                         ProgressEvent {
+                            root: root_s.clone(),
                             files: p.files.load(Ordering::Relaxed),
                             bytes: p.bytes.load(Ordering::Relaxed),
                         },
@@ -86,11 +120,16 @@ fn start_scan(path: String, app: AppHandle, state: State<'_, AppState>) -> Resul
             seconds,
             cancelled,
         };
-        if !cancelled {
+        {
             use tauri::Manager;
             let state = app.state::<AppState>();
-            let mut s = state.scanned.lock().unwrap();
-            *s = Scanned { root, tree: Some(tree) };
+            if !cancelled {
+                state.scans.lock().unwrap().insert(root.clone(), tree);
+            }
+            let mut sc = state.scanning.lock().unwrap();
+            if sc.as_deref() == Some(&*root.to_string_lossy()) {
+                *sc = None;
+            }
         }
         let _ = app.emit("scan-done", ev);
     });
@@ -106,9 +145,10 @@ fn cancel_scan(state: State<'_, AppState>) {
 
 #[tauri::command]
 fn list_dir(path: String, state: State<'_, AppState>) -> Result<Vec<scan::Item>, String> {
-    let s = state.scanned.lock().unwrap();
-    let tree = s.tree.as_ref().ok_or("Nessuna scansione fatta")?;
-    scan::list_children(tree, &s.root, &PathBuf::from(&path)).ok_or_else(|| "Cartella non trovata".into())
+    let scans = state.scans.lock().unwrap();
+    let dir = PathBuf::from(&path);
+    let root = root_for(&scans, &dir).ok_or("Questa cartella non è ancora stata analizzata")?;
+    scan::list_children(&scans[root], root, &dir).ok_or_else(|| "Cartella non trovata".into())
 }
 
 #[tauri::command]
@@ -129,13 +169,14 @@ async fn clean_caches(ids: Vec<String>) -> Vec<cleaner::CleanResult> {
 }
 
 #[tauri::command]
-async fn suggestions(state: State<'_, AppState>) -> Result<Vec<suggest::Suggestion>, String> {
-    let s = state.scanned.lock().unwrap();
-    let tree = s.tree.as_ref().ok_or("Prima fai una scansione")?;
+async fn suggestions(root: String, state: State<'_, AppState>) -> Result<Vec<suggest::Suggestion>, String> {
+    let scans = state.scans.lock().unwrap();
+    let root = PathBuf::from(root);
+    let tree = scans.get(&root).ok_or("Prima analizza questo disco")?;
     let env = Env::from_system();
     let o = suggest::Options::default();
-    let mut out = suggest::basic(tree, &s.root, &env, &o);
-    out.extend(suggest::duplicates(tree, &s.root, &env, &o));
+    let mut out = suggest::basic(tree, &root, &env, &o);
+    out.extend(suggest::duplicates(tree, &root, &env, &o));
     Ok(out)
 }
 
@@ -148,11 +189,16 @@ async fn move_to_trash(
     let env = Env::from_system();
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let out = spazio_core::safety::move_to_trash(&paths, &env);
-    let mut s = state.scanned.lock().unwrap();
-    let root = s.root.clone();
-    if let Some(tree) = s.tree.as_mut() {
-        for o in out.iter().filter(|o| o.ok) {
-            scan::remove(tree, &root, &PathBuf::from(&o.path));
+    let mut scans = state.scans.lock().unwrap();
+    for o in out.iter().filter(|o| o.ok) {
+        let p = PathBuf::from(&o.path);
+        // Aggiorna ogni analisi che contiene il file (es. disco intero e una sua cartella).
+        let roots: Vec<PathBuf> =
+            scans.keys().filter(|r| spazio_core::safety::is_under(&p, r)).cloned().collect();
+        for r in roots {
+            if let Some(t) = scans.get_mut(&r) {
+                scan::remove(t, &r, &p);
+            }
         }
     }
     Ok(out)
@@ -165,6 +211,8 @@ pub fn run() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             list_drives,
+            scanned,
+            scanning,
             start_scan,
             cancel_scan,
             list_dir,

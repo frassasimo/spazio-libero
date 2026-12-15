@@ -8,12 +8,15 @@
     <script type="module" src="/src/main.ts" defer></script>
   </head>
   <body>
-    <nav>
-      <strong>SpazioLibero</strong>
+    <aside>
+      <div class="logo"><span class="mark">✦</span>SpazioLibero</div>
       <button data-tab="dischi" class="active">💽 Dischi</button>
       <button data-tab="pulizia">🧹 Pulizia cache</button>
       <button data-tab="suggerimenti">💡 Suggerimenti</button>
-    </nav>
+      <div class="spacer"></div>
+      <div class="mini" id="scanstatus"></div>
+      <div class="mini">versione 0.2</div>
+    </aside>
     <main id="app"></main>
     <div id="toast" hidden></div>
   </body>
