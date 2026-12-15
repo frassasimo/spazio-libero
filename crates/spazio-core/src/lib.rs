@@ -1,0 +1,15 @@
+//! Motore di SpazioLibero: scansione, pulizia cache, suggerimenti, eliminazione sicura.
+//! Nessuna dipendenza dall'interfaccia, così si può testare da solo.
+
+pub mod category;
+pub mod cleaner;
+pub mod drives;
+pub mod safety;
+pub mod scan;
+pub mod suggest;
+
+/// Nei test: rende assoluto un percorso stile "/a/b" anche su Windows ("C:/a/b").
+#[cfg(test)]
+pub(crate) fn abs(p: &str) -> std::path::PathBuf {
+    if cfg!(windows) { format!("C:{p}").into() } else { p.into() }
+}
