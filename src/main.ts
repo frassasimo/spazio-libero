@@ -780,6 +780,10 @@ async function checkUpdate(manual: boolean) {
   }
 }
 checkUpdate(false);
+// Ricontrolla da solo ogni 30 minuti e quando torni sulla finestra.
+setInterval(() => checkUpdate(false), 30 * 60 * 1000);
+let lastFocusCheck = Date.now();
+window.addEventListener("focus", () => { if (Date.now() - lastFocusCheck > 5 * 60 * 1000) { lastFocusCheck = Date.now(); checkUpdate(false); } });
 
 // Menu laterale riducibile (la scelta resta salvata)
 if (localStorage.getItem("menuRidotto") === "1") document.body.classList.add("collapsed");
