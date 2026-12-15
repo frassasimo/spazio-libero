@@ -1,0 +1,197 @@
+//! Pulizia automatica e avviso disco pieno.
+//! Un'attività pianificata di Windows avvia "SpazioLibero.exe --auto" senza finestra:
+//! pulisce solo le cache verdi che non richiedono di chiudere programmi,
+//! controlla lo spazio dei dischi e manda una notifica.
+
+use serde::{Deserialize, Serialize};
+use spazio_core::{cleaner, drives, safety::Env};
+use std::path::PathBuf;
+use tauri::{AppHandle, Manager};
+
+const TASK_NAME: &str = "SpazioLibero Pulizia automatica";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub auto_clean: bool,
+    /// "daily", "weekly" o "monthly"
+    pub frequency: String,
+    pub warn_enabled: bool,
+    /// Avvisa quando un disco è pieno oltre questa percentuale.
+    pub warn_percent: u8,
+    pub last_run: u64,
+    pub last_freed: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            auto_clean: false,
+            frequency: "weekly".into(),
+            warn_enabled: true,
+            warn_percent: 90,
+            last_run: 0,
+            last_freed: 0,
+        }
+    }
+}
+
+fn path(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_config_dir().ok()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("impostazioni.json"))
+}
+
+pub fn load(app: &AppHandle) -> Settings {
+    path(app)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save(app: &AppHandle, s: &Settings) -> Result<(), String> {
+    let p = path(app).ok_or("Cartella impostazioni non disponibile")?;
+    std::fs::write(p, serde_json::to_string_pretty(s).unwrap()).map_err(|e| e.to_string())
+}
+
+/// Le cache che la pulizia automatica può toccare senza disturbare.
+fn auto_targets(env: &Env) -> Vec<cleaner::CacheTarget> {
+    cleaner::known_targets(env)
+        .into_iter()
+        .filter(|t| t.safety == cleaner::Safety::Safe && !t.needs_admin && t.close_app.is_none())
+        .collect()
+}
+
+/// Dischi interni ed esterni pieni oltre la soglia: (nome, percentuale, liberi).
+fn full_drives(percent: u8) -> Vec<(String, f64, u64)> {
+    drives::list()
+        .into_iter()
+        .filter(|d| (d.kind == "fixed" || d.kind == "removable") && d.total > 0)
+        .filter_map(|d| {
+            let p = (d.total - d.free) as f64 * 100.0 / d.total as f64;
+            (p >= percent as f64).then(|| (d.path.trim_end_matches('\\').to_string(), p, d.free))
+        })
+        .collect()
+}
+
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+fn human(b: u64) -> String {
+    spazio_core::suggest::human(b)
+}
+
+/// Esegue la pulizia automatica e il controllo dei dischi. Restituisce i byte liberati.
+pub fn run_now(app: &AppHandle, notify_always: bool) -> u64 {
+    let mut s = load(app);
+    let env = Env::from_system();
+    let freed: u64 = if s.auto_clean || notify_always {
+        auto_targets(&env).iter().map(|t| cleaner::clean(t).freed).sum()
+    } else {
+        0
+    };
+    s.last_run = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    s.last_freed = freed;
+    let _ = save(app, &s);
+
+    if freed > 0 || notify_always {
+        notify(app, "SpazioLibero", &format!("Pulizia automatica fatta: liberati {}.", human(freed)));
+    }
+    if s.warn_enabled {
+        for (name, p, free) in full_drives(s.warn_percent) {
+            notify(
+                app,
+                &format!("Disco {name} quasi pieno"),
+                &format!("È pieno al {p:.0}%: restano {} liberi. Apri SpazioLibero per fare spazio.", human(free)),
+            );
+        }
+    }
+    freed
+}
+
+#[cfg(windows)]
+fn schedule(s: &Settings) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let run = |args: &[&str]| -> Result<(), String> {
+        let out = std::process::Command::new("schtasks")
+            .args(args)
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    };
+    let wanted = s.auto_clean || s.warn_enabled;
+    if !wanted {
+        let _ = run(&["/Delete", "/TN", TASK_NAME, "/F"]);
+        return Ok(());
+    }
+    // Il controllo dello spazio gira ogni giorno; la pulizia segue la frequenza scelta
+    // (decisa da --auto in base a last_run).
+    let tr = format!("\"{}\" --auto", exe.display());
+    run(&["/Create", "/F", "/TN", TASK_NAME, "/SC", "DAILY", "/ST", "12:00", "/TR", &tr])
+}
+
+#[cfg(not(windows))]
+fn schedule(_s: &Settings) -> Result<(), String> {
+    Ok(())
+}
+
+/// Avvio pianificato (--auto): pulisce solo se è passato abbastanza tempo.
+pub fn scheduled_run(app: &AppHandle) {
+    let s = load(app);
+    let days = match s.frequency.as_str() {
+        "daily" => 1,
+        "monthly" => 30,
+        _ => 7,
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let due = s.auto_clean && now.saturating_sub(s.last_run) + 3600 >= days * 86_400;
+    if due {
+        run_now(app, false);
+    } else if s.warn_enabled {
+        for (name, p, free) in full_drives(s.warn_percent) {
+            notify(
+                app,
+                &format!("Disco {name} quasi pieno"),
+                &format!("È pieno al {p:.0}%: restano {} liberi. Apri SpazioLibero per fare spazio.", human(free)),
+            );
+        }
+    }
+}
+
+#[tauri::command]
+pub fn get_settings(app: AppHandle) -> Settings {
+    load(&app)
+}
+
+#[tauri::command]
+pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
+    let mut s = settings;
+    let old = load(&app);
+    s.last_run = old.last_run;
+    s.last_freed = old.last_freed;
+    s.warn_percent = s.warn_percent.clamp(50, 99);
+    schedule(&s)?;
+    save(&app, &s)?;
+    Ok(s)
+}
+
+#[tauri::command]
+pub async fn auto_clean_now(app: AppHandle) -> u64 {
+    run_now(&app, true)
+}
+
+/// Nomi delle cache incluse nella pulizia automatica (per mostrarle all'utente).
+#[tauri::command]
+pub fn auto_clean_targets() -> Vec<&'static str> {
+    auto_targets(&Env::from_system()).iter().map(|t| t.name).collect()
+}

@@ -592,6 +592,44 @@ function bindPicker() {
   if (s) s.onchange = () => { photoRoot = s.value; photoPreselect = true; showPhotos(); };
 }
 
+// ---------- Pulizia automatica ----------
+type Settings = { auto_clean: boolean; frequency: string; warn_enabled: boolean; warn_percent: number; last_run: number; last_freed: number };
+async function showSettings() {
+  const st = await invoke<Settings>("get_settings");
+  const targets = await invoke<string[]>("auto_clean_targets");
+  if (current !== "impostazioni") return;
+  app.innerHTML = `<h2>Pulizia automatica</h2><div class="sub">SpazioLibero può lavorare da solo, anche con il programma chiuso.</div>
+    <div class="list">
+      <label class="row"><input type="checkbox" id="auto" ${st.auto_clean ? "checked" : ""}>
+        <span style="font-size:22px">🧹</span>
+        <div class="main"><div class="t">Pulisci da solo i file inutili</div>
+          <div class="muted">Solo le voci sicure, senza chiudere programmi: ${esc(targets.join(", "))}.</div></div>
+        <select id="freq"><option value="daily">ogni giorno</option><option value="weekly">ogni settimana</option><option value="monthly">ogni mese</option></select></label>
+      <label class="row"><input type="checkbox" id="warn" ${st.warn_enabled ? "checked" : ""}>
+        <span style="font-size:22px">🔔</span>
+        <div class="main"><div class="t">Avvisami quando un disco è quasi pieno</div>
+          <div class="muted">Controllo una volta al giorno, alle 12, e ti mando una notifica di Windows.</div></div>
+        <span class="muted">oltre il</span><select id="pct">${[80, 85, 90, 95].map((p) => `<option value="${p}">${p}%</option>`).join("")}</select></label>
+    </div>
+    <div class="hero"><div><div class="muted">Ultima pulizia automatica</div>
+      <div class="bignum" style="font-size:22px">${st.last_run ? `${date(st.last_run)} · ${human(st.last_freed)} liberati` : "mai fatta"}</div></div>
+      <span style="flex:1"></span><button class="btn primary" id="now">🧹 Fai una pulizia adesso</button></div>`;
+  const freq = app.querySelector<HTMLSelectElement>("#freq")!, pct = app.querySelector<HTMLSelectElement>("#pct")!;
+  freq.value = st.frequency; pct.value = String([80, 85, 90, 95].includes(st.warn_percent) ? st.warn_percent : 90);
+  const save = async () => {
+    const s: Settings = { ...st, auto_clean: app.querySelector<HTMLInputElement>("#auto")!.checked, frequency: freq.value,
+      warn_enabled: app.querySelector<HTMLInputElement>("#warn")!.checked, warn_percent: Number(pct.value) };
+    try { await invoke("set_settings", { settings: s }); toast("✓ Impostazioni salvate"); } catch (e) { toast(String(e)); }
+  };
+  app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("#auto,#warn,#freq,#pct").forEach((el) => (el.onchange = save));
+  app.querySelector<HTMLButtonElement>("#now")!.onclick = async (e) => {
+    (e.target as HTMLButtonElement).disabled = true;
+    const freed = await invoke<number>("auto_clean_now");
+    toast(`✓ Liberati ${human(freed)}`);
+    showSettings();
+  };
+}
+
 // ---------- Suggerimenti ----------
 let suggRoot: string | null = null;
 async function showSuggestions() {
@@ -655,7 +693,7 @@ async function checkUpdate(manual: boolean) {
 }
 checkUpdate(false);
 }
-const views: Record<string, () => void> = { panoramica: showOverview, dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), foto: () => showPhotos(), suggerimenti: showSuggestions };
+const views: Record<string, () => void> = { panoramica: showOverview, dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), foto: () => showPhotos(), impostazioni: showSettings, suggerimenti: showSuggestions };
 function goTab(tab: string, render = false) {
   if (tab !== current) { selected.clear(); photoPreselect = true; }
   current = tab;

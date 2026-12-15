@@ -1,5 +1,6 @@
 //! Collegamento tra il motore (spazio-core) e l'interfaccia.
 
+mod auto;
 mod update;
 
 use rayon::prelude::*;
@@ -286,7 +287,23 @@ fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
+        .setup(|app| {
+            // Avvio pianificato: nessuna finestra, lavora e si chiude.
+            if std::env::args().any(|a| a == "--auto") {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    auto::scheduled_run(&handle);
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    handle.exit(0);
+                });
+                return Ok(());
+            }
+            let cfg = app.config().app.windows[0].clone();
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             list_drives,
             scanned,
@@ -308,6 +325,10 @@ pub fn run() {
             is_admin,
             relaunch_as_admin,
             uninstall_program,
+            auto::get_settings,
+            auto::set_settings,
+            auto::auto_clean_now,
+            auto::auto_clean_targets,
             update::check_update,
             update::install_update
         ])
