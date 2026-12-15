@@ -170,6 +170,24 @@ pub fn list_children(tree: &Node, root_path: &Path, dir: &Path) -> Option<Vec<It
     )
 }
 
+/// Spazio per tipo di file (video, foto, ...) in tutta la cartella, sottocartelle comprese.
+pub fn categories(node: &Node) -> Vec<(Category, u64)> {
+    fn walk(n: &Node, acc: &mut std::collections::HashMap<Category, u64>) {
+        for c in &n.children {
+            if c.is_dir {
+                walk(c, acc);
+            } else {
+                *acc.entry(category_of(&c.name, false)).or_default() += c.size;
+            }
+        }
+    }
+    let mut acc = std::collections::HashMap::new();
+    walk(node, &mut acc);
+    let mut v: Vec<_> = acc.into_iter().filter(|(_, s)| *s > 0).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v
+}
+
 /// Percorre tutti i file dell'albero chiamando `f(percorso, nodo)`.
 pub fn for_each_file(tree: &Node, root_path: &Path, f: &mut dyn FnMut(&Path, &Node)) {
     fn walk(node: &Node, path: &Path, f: &mut dyn FnMut(&Path, &Node)) {
@@ -256,6 +274,15 @@ mod tests {
         assert_eq!((tree.size, tree.files), (10, 1));
         assert_eq!(find(&tree, t.path(), &t.path().join("a/b")).unwrap().size, 0);
         assert!(!remove(&mut tree, t.path(), &t.path().join("nope")));
+    }
+
+    #[test]
+    fn categories_count_whole_subtree() {
+        let t = tempfile::tempdir().unwrap();
+        write(&t.path().join("a/b/film.mp4"), 500);
+        write(&t.path().join("a/foto.jpg"), 50);
+        let tree = scan(t.path(), &Progress::default());
+        assert_eq!(categories(&tree), vec![(Category::Video, 500), (Category::Image, 50)]);
     }
 
     #[test]

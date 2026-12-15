@@ -154,6 +154,16 @@ fn list_dir(path: String, state: State<'_, AppState>) -> Result<Vec<scan::Item>,
     scan::list_children(&scans[root], root, &dir).ok_or_else(|| "Cartella non trovata".into())
 }
 
+/// Spazio per tipo di file dentro una cartella già analizzata.
+#[tauri::command]
+fn dir_categories(path: String, state: State<'_, AppState>) -> Result<Vec<(spazio_core::category::Category, u64)>, String> {
+    let scans = state.scans.lock().unwrap();
+    let dir = PathBuf::from(&path);
+    let root = root_for(&scans, &dir).ok_or("Cartella non analizzata")?;
+    let node = scan::find(&scans[root], root, &dir).ok_or("Cartella non trovata")?;
+    Ok(scan::categories(node))
+}
+
 #[tauri::command]
 async fn cache_report() -> Vec<cleaner::CacheReport> {
     let env = Env::from_system();
@@ -285,13 +295,26 @@ fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let auto_mode = std::env::args().any(|a| a == "--auto");
+    let mut builder = tauri::Builder::default();
+    if !auto_mode {
+        // Una sola finestra: se SpazioLibero è già aperto, lo porta in primo piano.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            use tauri::Manager;
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }));
+    }
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
-        .setup(|app| {
+        .setup(move |app| {
             // Avvio pianificato: nessuna finestra, lavora e si chiude.
-            if std::env::args().any(|a| a == "--auto") {
+            if auto_mode {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     auto::scheduled_run(&handle);
@@ -311,6 +334,7 @@ pub fn run() {
             start_scan,
             cancel_scan,
             list_dir,
+            dir_categories,
             cache_report,
             clean_caches,
             suggestions,

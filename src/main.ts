@@ -22,7 +22,7 @@ const CAT: Record<string, { ic: string; color: string; label: string }> = {
   archive: { ic: "🗜️", color: "#facc15", label: "Archivi" },
   app: { ic: "⚙️", color: "#60a5fa", label: "Programmi" },
   temp: { ic: "🧹", color: "#f87171", label: "Temporanei" },
-  other: { ic: "📦", color: "#94a3b8", label: "Altro" },
+  other: { ic: "📦", color: "#94a3b8", label: "Altri file" },
 };
 const cat = (c: string) => CAT[c] ?? CAT.other;
 const KINDS: Record<string, string> = {
@@ -179,28 +179,6 @@ function showScan() {
   view = { kind: "scan" };
   if (!scanning) return showHome();
 
-// ---------- aggiornamenti ----------
-type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
-async function checkUpdate(manual: boolean) {
-  const box = document.querySelector<HTMLElement>("#update")!;
-  const ver = document.querySelector<HTMLElement>("#version")!;
-  try {
-    const u = await invoke<UpdateInfo>("check_update");
-    ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
-    ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
-    if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
-    box.innerHTML = `<button class="btn primary" style="width:100%;margin-bottom:8px" title="${esc(u.notes)}">⬆ Aggiorna alla ${esc(u.latest)}</button>`;
-    const b = box.querySelector<HTMLButtonElement>("button")!;
-    b.onclick = async () => {
-      b.disabled = true; b.textContent = `Scarico ${human(u.size)}…`;
-      try { await invoke("install_update", { url: u.url }); }
-      catch (e) { toast(String(e)); b.disabled = false; b.textContent = `⬆ Aggiorna alla ${u.latest}`; }
-    };
-  } catch (e) {
-    if (manual) toast(String(e));
-  }
-}
-checkUpdate(false);
   const d = drives.find((x) => norm(x.path) === norm(scanning!));
   const used = d ? d.total - d.free : 0;
   const pct = used ? Math.min(99, (progress.bytes / used) * 100) : 0;
@@ -237,28 +215,7 @@ listen<{ root: string; size: number; files: number; seconds: number; cancelled: 
   else if (current === "dischi" && view.kind === "home") showHome();
   else if (current === "panoramica") showOverview();
 
-// ---------- aggiornamenti ----------
-type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
-async function checkUpdate(manual: boolean) {
-  const box = document.querySelector<HTMLElement>("#update")!;
-  const ver = document.querySelector<HTMLElement>("#version")!;
-  try {
-    const u = await invoke<UpdateInfo>("check_update");
-    ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
-    ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
-    if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
-    box.innerHTML = `<button class="btn primary" style="width:100%;margin-bottom:8px" title="${esc(u.notes)}">⬆ Aggiorna alla ${esc(u.latest)}</button>`;
-    const b = box.querySelector<HTMLButtonElement>("button")!;
-    b.onclick = async () => {
-      b.disabled = true; b.textContent = `Scarico ${human(u.size)}…`;
-      try { await invoke("install_update", { url: u.url }); }
-      catch (e) { toast(String(e)); b.disabled = false; b.textContent = `⬆ Aggiorna alla ${u.latest}`; }
-    };
-  } catch (e) {
-    if (manual) toast(String(e));
-  }
-}
-checkUpdate(false);
+
 });
 
 function crumbs(root: string, dir: string): string {
@@ -276,28 +233,6 @@ async function showDir(dir: string, push = true) {
   const root = rootOf(dir);
   if (!root) return showHome();
 
-// ---------- aggiornamenti ----------
-type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
-async function checkUpdate(manual: boolean) {
-  const box = document.querySelector<HTMLElement>("#update")!;
-  const ver = document.querySelector<HTMLElement>("#version")!;
-  try {
-    const u = await invoke<UpdateInfo>("check_update");
-    ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
-    ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
-    if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
-    box.innerHTML = `<button class="btn primary" style="width:100%;margin-bottom:8px" title="${esc(u.notes)}">⬆ Aggiorna alla ${esc(u.latest)}</button>`;
-    const b = box.querySelector<HTMLButtonElement>("button")!;
-    b.onclick = async () => {
-      b.disabled = true; b.textContent = `Scarico ${human(u.size)}…`;
-      try { await invoke("install_update", { url: u.url }); }
-      catch (e) { toast(String(e)); b.disabled = false; b.textContent = `⬆ Aggiorna alla ${u.latest}`; }
-    };
-  } catch (e) {
-    if (manual) toast(String(e));
-  }
-}
-checkUpdate(false);
   let items: Item[];
   try { items = await invoke<Item[]>("list_dir", { path: dir }); }
   catch (e) { toast(String(e)); return; }
@@ -306,9 +241,8 @@ checkUpdate(false);
   lastDir.set(norm(root), dir);
 
   const total = items.reduce((a, i) => a + i.size, 0);
-  const byCat = new Map<string, number>();
-  items.forEach((i) => byCat.set(i.category, (byCat.get(i.category) ?? 0) + i.size));
-  const cats = [...byCat.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  // Per tipo di file in tutta la cartella (sottocartelle comprese)
+  const cats = await invoke<[string, number][]>("dir_categories", { path: dir }).catch(() => [] as [string, number][]);
 
   app.innerHTML = `<div class="navbar">
       <button class="btn" id="back" ${history.length ? "" : "disabled"}>← Indietro</button>
@@ -319,6 +253,7 @@ checkUpdate(false);
     <div class="summary"><span class="bignum">${human(total)}</span><span class="muted">${num(items.length)} elementi · dal più pesante</span>
       <span style="flex:1"></span><span id="trashbox"></span></div>
     <div class="catbar">${cats.map(([c, v]) => `<div title="${cat(c).label}: ${human(v)}" style="width:${(v / Math.max(total, 1)) * 100}%;background:${cat(c).color}"></div>`).join("")}</div>
+    <div class="muted" style="margin:-2px 0 6px">Di cosa è fatto questo spazio:</div>
     <div class="legend">${cats.slice(0, 7).map(([c, v]) => `<span><i style="background:${cat(c).color}"></i>${cat(c).label} ${human(v)}</span>`).join("")}</div>
     <div class="grid">${items.slice(0, 400).map((i, n) => {
       const c = cat(i.category);
@@ -419,8 +354,8 @@ async function renderHidden() {
 
 async function updateAdminButton() {
   const el = document.querySelector<HTMLElement>("#admin")!;
-  if (await invoke<boolean>("is_admin")) { el.innerHTML = `<div class="mini" style="color:var(--green);margin-bottom:6px">🛡️ Amministratore</div>`; return; }
-  el.innerHTML = `<button class="btn" style="width:100%;margin-bottom:8px;font-size:12px" title="Serve per pulire le cache di sistema, i punti di ripristino e vedere l'ultimo uso dei programmi">🛡️ Apri come amministratore</button>`;
+  if (await invoke<boolean>("is_admin")) { el.innerHTML = `<div class="mini" style="color:var(--green);margin-bottom:6px" title="Stai usando SpazioLibero come amministratore">🛡️ Amministratore</div>`; return; }
+  el.innerHTML = `<button class="btn sidebtn" title="Apri come amministratore: serve per pulire le cache di sistema, i punti di ripristino e vedere l'ultimo uso dei programmi">🛡️<span class="lbl">Apri come amministratore</span></button>`;
   el.querySelector("button")!.onclick = () => invoke("relaunch_as_admin").catch((x) => toast(String(x)));
 }
 updateAdminButton();
@@ -486,7 +421,7 @@ async function showPrograms(reload = false) {
   const total = programs.reduce((a, p) => a + p.size, 0);
   const max = Math.max(...programs.map((p) => p.size), 1);
   app.innerHTML = `<h2>Programmi installati</h2><div class="sub">I programmi che pesano di più sono in cima. Disinstalla quelli che non usi: si apre il disinstallatore ufficiale del programma.</div>
-    <div class="hero"><div><div class="muted">${programs.length} programmi occupano</div><div class="bignum">${human(total)}</div></div>
+    <div class="hero"><div><div class="muted">${programs.length} ${programs.length === 1 ? "programma occupa" : "programmi occupano"}</div><div class="bignum">${human(total)}</div></div>
       ${unused.length ? `<div style="margin-left:24px"><div class="muted">Non usati da più di 6 mesi</div><div class="bignum" style="color:var(--amber)">${unused.length} · ${human(unused.reduce((a, p) => a + p.size, 0))}</div></div>` : ""}
       <span style="flex:1"></span><button class="btn" id="reload">↻ Aggiorna elenco</button></div>
     ${knownLast ? "" : `<div class="muted" style="margin-bottom:10px">ℹ️ Per vedere quando hai usato ogni programma l'ultima volta, apri SpazioLibero come amministratore.</div>`}
@@ -560,7 +495,7 @@ async function showPhotos(reload = false) {
   const wasted = groups.reduce((a, g) => a + g.wasted, 0);
   app.innerHTML = `${head}
     <div class="toolbar">${picker}<button class="btn" id="again">↻ Cerca di nuovo</button><span style="flex:1"></span><span id="trashbox"></span></div>
-    <div class="hero"><div><div class="muted">${groups.length} gruppi di doppioni</div><div class="bignum">${human(wasted)} recuperabili</div></div>
+    <div class="hero"><div><div class="muted">${groups.length} ${groups.length === 1 ? "gruppo" : "gruppi"} di doppioni</div><div class="bignum">${human(wasted)} recuperabili</div></div>
       <div class="muted" style="margin-left:20px">Ho già selezionato le copie da togliere.<br>Il bollino ⭐ indica quella che tengo.</div></div>
     ${groups.length ? "" : "<p>Nessun doppione trovato 👍</p>"}
     ${groups.map((g) => `<div class="pgroup"><div class="muted" style="margin-bottom:8px">${g.kind === "identical" ? "👯 Copie identiche" : "🪞 Foto simili"} · ${human(g.wasted)} recuperabili</div>
@@ -670,28 +605,6 @@ function showDischi() {
   if (view.kind === "dir") return showDir(view.dir, false);
   showHome();
 
-// ---------- aggiornamenti ----------
-type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
-async function checkUpdate(manual: boolean) {
-  const box = document.querySelector<HTMLElement>("#update")!;
-  const ver = document.querySelector<HTMLElement>("#version")!;
-  try {
-    const u = await invoke<UpdateInfo>("check_update");
-    ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
-    ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
-    if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
-    box.innerHTML = `<button class="btn primary" style="width:100%;margin-bottom:8px" title="${esc(u.notes)}">⬆ Aggiorna alla ${esc(u.latest)}</button>`;
-    const b = box.querySelector<HTMLButtonElement>("button")!;
-    b.onclick = async () => {
-      b.disabled = true; b.textContent = `Scarico ${human(u.size)}…`;
-      try { await invoke("install_update", { url: u.url }); }
-      catch (e) { toast(String(e)); b.disabled = false; b.textContent = `⬆ Aggiorna alla ${u.latest}`; }
-    };
-  } catch (e) {
-    if (manual) toast(String(e));
-  }
-}
-checkUpdate(false);
 }
 const views: Record<string, () => void> = { panoramica: showOverview, dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), foto: () => showPhotos(), impostazioni: showSettings, suggerimenti: showSuggestions };
 function goTab(tab: string, render = false) {
@@ -715,15 +628,23 @@ async function checkUpdate(manual: boolean) {
     ver.innerHTML = `versione ${esc(u.current)} · <a href="#" id="chk" style="color:var(--muted)">controlla</a>`;
     ver.querySelector<HTMLElement>("#chk")!.onclick = (e) => { e.preventDefault(); checkUpdate(true); };
     if (!u.available || !u.url) { box.innerHTML = ""; if (manual) toast("✓ Hai già l'ultima versione"); return; }
-    box.innerHTML = `<button class="btn primary" style="width:100%;margin-bottom:8px" title="${esc(u.notes)}">⬆ Aggiorna alla ${esc(u.latest)}</button>`;
+    box.innerHTML = `<button class="btn primary sidebtn" style="font-size:13px" title="Aggiorna alla ${esc(u.latest)}\n${esc(u.notes)}">⬆<span class="lbl">Aggiorna alla ${esc(u.latest)}</span></button>`;
     const b = box.querySelector<HTMLButtonElement>("button")!;
     b.onclick = async () => {
-      b.disabled = true; b.textContent = `Scarico ${human(u.size)}…`;
+      b.disabled = true; b.innerHTML = `⏳<span class="lbl">Scarico ${human(u.size)}…</span>`;
       try { await invoke("install_update", { url: u.url }); }
-      catch (e) { toast(String(e)); b.disabled = false; b.textContent = `⬆ Aggiorna alla ${u.latest}`; }
+      catch (e) { toast(String(e)); b.disabled = false; b.innerHTML = `⬆<span class="lbl">Aggiorna alla ${esc(u.latest)}</span>`; }
     };
   } catch (e) {
     if (manual) toast(String(e));
   }
 }
 checkUpdate(false);
+
+// Menu laterale riducibile (la scelta resta salvata)
+if (localStorage.getItem("menuRidotto") === "1") document.body.classList.add("collapsed");
+document.querySelectorAll<HTMLElement>("aside button[data-tab]").forEach((b) => (b.title = b.querySelector(".lbl")?.textContent ?? ""));
+document.querySelector<HTMLButtonElement>("#collapse")!.onclick = () => {
+  const c = document.body.classList.toggle("collapsed");
+  localStorage.setItem("menuRidotto", c ? "1" : "0");
+};

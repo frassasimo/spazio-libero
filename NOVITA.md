@@ -1,4 +1,7 @@
-Novità della versione 0.5
-- Pulizia automatica: ogni giorno, settimana o mese, anche con il programma chiuso.
-- Avviso disco pieno: una notifica di Windows quando un disco supera la soglia che scegli.
-- Nuova sezione «Pulizia automatica» in basso nel menu.
+Novità della versione 0.6
+- Si apre da solo appena finisce l'installazione o l'aggiornamento.
+- Una sola finestra: se SpazioLibero è già aperto, viene portato in primo piano.
+- Menu a sinistra riducibile: premi « per lasciare solo le icone, » per riaprirlo.
+- Esplora i dischi: la barra colorata ora mostra di cosa è fatta tutta la cartella (video, foto, programmi…), sottocartelle comprese.
+- Installer in italiano. Disinstallando, viene tolta anche la pulizia automatica.
+- Rifiniture grafiche.
