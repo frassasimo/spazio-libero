@@ -49,7 +49,7 @@ function toast(msg: string) {
 }
 
 // ---------- stato ----------
-let current = "dischi";
+let current = "panoramica";
 let drives: Drive[] = [];
 let scans: ScanInfo[] = [];                 // analisi in memoria
 let scanning: string | null = null;         // radice in analisi
@@ -74,6 +74,50 @@ function updateSideStatus() {
   el.innerHTML = scanning ? `<span style="color:var(--sky)">● Analisi di ${esc(scanning)}…</span>` : "";
 }
 
+// ---------- Panoramica ----------
+function donut(pct: number, size: number, full: boolean, id: string): string {
+  const r = size / 2 - 12, c = 2 * Math.PI * r;
+  const grad = full ? ["#fbbf24", "#f87171"] : ["#7dd3fc", "#a78bfa"];
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" class="donut">
+    <defs><linearGradient id="g${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${grad[0]}"/><stop offset="1" stop-color="${grad[1]}"/></linearGradient></defs>
+    <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="#0b1020" stroke-width="16"/>
+    <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="url(#g${id})" stroke-width="16" stroke-linecap="round"
+      stroke-dasharray="${c}" stroke-dashoffset="${c}" data-to="${c * (1 - pct / 100)}" transform="rotate(-90 ${size / 2} ${size / 2})" class="arc"/>
+    <text x="50%" y="50%" text-anchor="middle" class="dn-pct">${pct.toFixed(0)}%</text>
+    <text x="50%" y="63%" text-anchor="middle" class="dn-sub">occupato</text></svg>`;
+}
+
+async function showOverview() {
+  drives = await invoke<Drive[]>("list_drives");
+  await refreshScans();
+  if (current !== "panoramica") return;
+  const total = drives.reduce((a, d) => a + d.total, 0), free = drives.reduce((a, d) => a + d.free, 0);
+  const used = total - free, pct = total ? (used / total) * 100 : 0;
+  const kind: Record<string, string> = { fixed: "Disco interno", removable: "USB / esterno", network: "Rete", cdrom: "CD/DVD", unknown: "" };
+  app.innerHTML = `<h2>Ciao! Ecco i tuoi dischi</h2><div class="sub">Quanto spazio è occupato su ogni memoria collegata al computer. Clicca un disco per vedere cosa c'è dentro.</div>
+    <div class="hero overview">
+      ${donut(pct, 170, pct > 90, "all")}
+      <div><div class="muted">Tutte le memorie insieme</div><div class="bignum">${human(free)} liberi</div>
+        <div class="muted" style="font-size:13px">${human(used)} occupati su ${human(total)} · ${drives.length} ${drives.length === 1 ? "disco" : "dischi"}</div>
+        <div class="toolbar"><button class="btn primary" id="toclean">🧹 Libera spazio subito</button><button class="btn" id="tosugg">💡 Cosa posso eliminare?</button></div></div>
+    </div>
+    <div class="donuts">${drives.map((d, i) => {
+      const u = d.total - d.free, p = d.total ? (u / d.total) * 100 : 0;
+      return `<div class="dcard" data-path="${esc(d.path)}">
+        ${donut(p, 140, p > 90, String(i))}
+        <div class="name">${d.kind === "removable" ? "🔌" : d.kind === "network" ? "🌐" : "💽"} ${esc(d.label || "Disco locale")} (${esc(d.path.replace(/\\$/, ""))})</div>
+        <div class="muted">${kind[d.kind] ?? ""}</div>
+        <div class="legend2"><span><i style="background:#a78bfa"></i>Occupato ${human(u)}</span><span><i style="background:#26325c"></i>Libero ${human(d.free)}</span></div>
+        ${p > 90 ? `<div class="warn">⚠️ Quasi pieno</div>` : ""}
+      </div>`;
+    }).join("")}</div>`;
+  requestAnimationFrame(() => requestAnimationFrame(() =>
+    app.querySelectorAll<SVGCircleElement>(".arc").forEach((a) => a.setAttribute("stroke-dashoffset", a.dataset.to!))));
+  app.querySelectorAll<HTMLElement>(".dcard").forEach((c) => (c.onclick = () => { goTab("dischi"); openDrive(c.dataset.path!); }));
+  app.querySelector<HTMLButtonElement>("#toclean")!.onclick = () => goTab("pulizia", true);
+  app.querySelector<HTMLButtonElement>("#tosugg")!.onclick = () => goTab("suggerimenti", true);
+}
+
 // ---------- Dischi ----------
 async function showHome() {
   view = { kind: "home" };
@@ -81,7 +125,7 @@ async function showHome() {
   await refreshScans();
   const kind: Record<string, string> = { fixed: "Disco interno", removable: "USB / esterno", network: "Rete", cdrom: "CD/DVD", unknown: "" };
   const custom = scans.filter((s) => !drives.some((d) => norm(d.path) === norm(s.root)));
-  app.innerHTML = `<h2>I tuoi dischi</h2><div class="sub">Clicca un disco per vedere cosa occupa spazio. Le analisi restano in memoria: puoi tornare quando vuoi senza ricalcolare.</div>
+  app.innerHTML = `<h2>Esplora i dischi</h2><div class="sub">Scegli un disco: ti mostro cartelle e file dal più pesante al più leggero. Le analisi restano in memoria: puoi tornare quando vuoi senza ricalcolare.</div>
   <div class="drives">${drives.map((d) => {
     const used = d.total - d.free, pct = d.total ? (used / d.total) * 100 : 0;
     const done = scanFor(d.path), running = scanning && norm(scanning) === norm(d.path);
@@ -164,7 +208,7 @@ checkUpdate(false);
       <div class="bignum">${used ? pct.toFixed(0) + "%" : human(progress.bytes)}</div>
       <div class="loader ${used ? "" : "indet"}"><div style="width:${pct}%"></div></div>
       <div class="muted">${num(progress.files)} file trovati · ${human(progress.bytes)}${used ? ` di circa ${human(used)}` : ""}</div>
-      <div class="toolbar" style="margin-top:16px"><button class="btn" id="back">← Dischi</button><button class="btn" id="stop">Annulla analisi</button></div>
+      <div class="toolbar" style="margin-top:16px"><button class="btn" id="back">← Tutti i dischi</button><button class="btn" id="stop">Annulla analisi</button></div>
     </div>`;
   app.querySelector<HTMLButtonElement>("#stop")!.onclick = () => invoke("cancel_scan");
   app.querySelector<HTMLButtonElement>("#back")!.onclick = showHome;
@@ -190,6 +234,7 @@ listen<{ root: string; size: number; files: number; seconds: number; cancelled: 
   lastDir.delete(norm(e.payload.root));
   if (current === "dischi" && view.kind === "scan") { history.length = 0; showDir(e.payload.root, false); }
   else if (current === "dischi" && view.kind === "home") showHome();
+  else if (current === "panoramica") showOverview();
 
 // ---------- aggiornamenti ----------
 type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
@@ -267,7 +312,7 @@ checkUpdate(false);
   app.innerHTML = `<div class="navbar">
       <button class="btn" id="back" ${history.length ? "" : "disabled"}>← Indietro</button>
       <button class="btn" id="up" ${norm(dir) === norm(root) ? "disabled" : ""}>↑ Su</button>
-      <button class="btn" id="home">💽 Dischi</button>
+      <button class="btn" id="home">💽 Tutti i dischi</button>
       <span style="width:6px"></span>${crumbs(root, dir)}
     </div>
     <div class="summary"><span class="bignum">${human(total)}</span><span class="muted">${num(items.length)} elementi · dal più pesante</span>
@@ -331,14 +376,14 @@ function renderTrashBox(after: () => void) {
 
 // ---------- Pulizia cache ----------
 async function showCleaner() {
-  app.innerHTML = `<h2>Pulizia cache</h2><div class="sub">Misuro le cache… non elimino nulla.</div><div class="loader indet"><div></div></div>`;
+  app.innerHTML = `<h2>Pulisci file inutili</h2><div class="sub">Sto misurando… non elimino nulla.</div><div class="loader indet"><div></div></div>`;
   const reports = (await invoke<CacheReport[]>("cache_report")).filter((r) => r.found);
   if (current !== "pulizia") return;
   const total = reports.reduce((a, r) => a + r.size, 0);
-  app.innerHTML = `<h2>Pulizia cache</h2><div class="sub">Le cache si eliminano definitivamente: i programmi le ricreano da soli.</div>
+  app.innerHTML = `<h2>Pulisci file inutili</h2><div class="sub">File temporanei e copie di riserva dei programmi (cache). Si eliminano senza problemi: i programmi li ricreano quando servono.</div>
     <div class="hero"><div><div class="muted">Puoi liberare fino a</div><div class="bignum">${human(total)}</div></div>
-      <span style="flex:1"></span><button class="btn primary" id="clean">🧹 Pulisci selezionate</button><button class="btn" id="remeasure">↻ Rimisura</button></div>
-    <div class="muted" style="margin-bottom:10px"><span class="dot safe" style="display:inline-block"></span> sicuro &nbsp; <span class="dot caution" style="display:inline-block"></span> piccolo effetto, leggi la descrizione</div>
+      <span style="flex:1"></span><button class="btn primary" id="clean">🧹 Pulisci ora</button><button class="btn" id="remeasure">↻ Ricalcola</button></div>
+    <div class="muted" style="margin-bottom:10px"><span class="dot safe" style="display:inline-block"></span> sicuro da eliminare &nbsp; <span class="dot caution" style="display:inline-block"></span> sicuro, ma leggi l'effetto</div>
     <div class="list">${reports.map((r) => `<label class="row">
       <input type="checkbox" data-id="${r.id}" ${r.safety === "safe" && r.size > 0 ? "checked" : ""} ${r.size === 0 ? "disabled" : ""}>
       <span class="dot ${r.safety}"></span>
@@ -362,18 +407,18 @@ let suggRoot: string | null = null;
 async function showSuggestions() {
   await refreshScans();
   if (!scans.length) {
-    app.innerHTML = `<h2>Suggerimenti</h2><div class="sub">Prima analizza un disco dalla sezione <b>Dischi</b>.</div>`;
+    app.innerHTML = `<h2>Cosa posso eliminare?</h2><div class="sub">Prima apri un disco in <b>Esplora i dischi</b>: dopo l’analisi ti dico cosa conviene eliminare.</div>`;
     return;
   }
   if (!suggRoot || !scanFor(suggRoot)) suggRoot = scans[0].root;
   const picker = `<select id="root">${scans.map((s) => `<option ${s.root === suggRoot ? "selected" : ""}>${esc(s.root)}</option>`).join("")}</select>`;
-  app.innerHTML = `<h2>Suggerimenti</h2><div class="sub">Cerco file grandi, vecchi e copie identiche… le copie richiedono qualche secondo.</div>${picker}<div class="loader indet"><div></div></div>`;
+  app.innerHTML = `<h2>Cosa posso eliminare?</h2><div class="sub">Cerco file grandi, vecchi e copie identiche… le copie richiedono qualche secondo.</div>${picker}<div class="loader indet"><div></div></div>`;
   let list: Suggestion[];
   try { list = await invoke<Suggestion[]>("suggestions", { root: suggRoot }); } catch (e) { toast(String(e)); return; }
   if (current !== "suggerimenti") return;
   const groups = Object.keys(KINDS).map((k) => [k, list.filter((s) => s.kind === k)] as const).filter(([, v]) => v.length);
   const total = list.reduce((a, s) => a + s.size, 0);
-  app.innerHTML = `<h2>Suggerimenti</h2><div class="sub">Niente viene eliminato senza conferma, e tutto va nel Cestino. Sistema e programmi sono esclusi.</div>
+  app.innerHTML = `<h2>Cosa posso eliminare?</h2><div class="sub">Niente viene eliminato senza conferma, e tutto va nel Cestino. Sistema e programmi sono esclusi.</div>
     <div class="toolbar">${picker}<span style="flex:1"></span><span id="trashbox"></span></div>
     <div class="hero"><div><div class="muted">Spazio che potresti recuperare</div><div class="bignum">${human(total)}</div></div></div>
     ${groups.length ? "" : "<p>Nessun suggerimento: il disco è in ordine 👍</p>"}
@@ -420,15 +465,16 @@ async function checkUpdate(manual: boolean) {
 }
 checkUpdate(false);
 }
-const views: Record<string, () => void> = { dischi: showDischi, pulizia: showCleaner, suggerimenti: showSuggestions };
-document.querySelectorAll<HTMLButtonElement>("aside button").forEach((b) => {
-  b.onclick = () => {
-    current = b.dataset.tab!;
-    document.querySelectorAll("aside button").forEach((x) => x.classList.toggle("active", x === b));
-    views[current]();
-  };
+const views: Record<string, () => void> = { panoramica: showOverview, dischi: showDischi, pulizia: showCleaner, suggerimenti: showSuggestions };
+function goTab(tab: string, render = false) {
+  current = tab;
+  document.querySelectorAll<HTMLElement>("aside button[data-tab]").forEach((x) => x.classList.toggle("active", x.dataset.tab === tab));
+  if (render) views[tab]();
+}
+document.querySelectorAll<HTMLButtonElement>("aside button[data-tab]").forEach((b) => {
+  b.onclick = () => goTab(b.dataset.tab!, true);
 });
-showHome();
+showOverview();
 
 // ---------- aggiornamenti ----------
 type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
