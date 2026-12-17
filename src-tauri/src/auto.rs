@@ -21,6 +21,12 @@ pub struct Settings {
     pub warn_percent: u8,
     pub last_run: u64,
     pub last_freed: u64,
+    /// Chiudendo la finestra resta l'icona vicino all'orologio.
+    pub tray_on_close: bool,
+    /// Il primo avviso "sono ancora qui" è già stato mostrato.
+    pub tray_hint_shown: bool,
+    /// Voce «Analizza con SpazioLibero» nel tasto destro di Esplora file.
+    pub explorer_menu: bool,
 }
 
 impl Default for Settings {
@@ -32,6 +38,9 @@ impl Default for Settings {
             warn_percent: 90,
             last_run: 0,
             last_freed: 0,
+            tray_on_close: true,
+            tray_hint_shown: false,
+            explorer_menu: true,
         }
     }
 }
@@ -49,7 +58,7 @@ pub fn load(app: &AppHandle) -> Settings {
         .unwrap_or_default()
 }
 
-fn save(app: &AppHandle, s: &Settings) -> Result<(), String> {
+pub(crate) fn save(app: &AppHandle, s: &Settings) -> Result<(), String> {
     let p = path(app).ok_or("Cartella impostazioni non disponibile")?;
     std::fs::write(p, serde_json::to_string_pretty(s).unwrap()).map_err(|e| e.to_string())
 }
@@ -74,7 +83,7 @@ fn full_drives(percent: u8) -> Vec<(String, f64, u64)> {
         .collect()
 }
 
-fn notify(app: &AppHandle, title: &str, body: &str) {
+pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
     let _ = app.notification().builder().title(title).body(body).show();
 }
@@ -201,9 +210,12 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, Stri
     let old = load(&app);
     s.last_run = old.last_run;
     s.last_freed = old.last_freed;
+    s.tray_hint_shown = old.tray_hint_shown;
     s.warn_percent = s.warn_percent.clamp(50, 99);
     schedule(&s)?;
     save(&app, &s)?;
+    crate::apply_explorer_menu(s.explorer_menu);
+    crate::tray::refresh(&app);
     Ok(s)
 }
 

@@ -2,6 +2,7 @@
 
 mod auto;
 mod hist;
+mod tray;
 mod update;
 
 use rayon::prelude::*;
@@ -22,6 +23,22 @@ struct AppState {
     progress: Mutex<Option<Arc<scan::Progress>>>,
     /// Per ogni analisi, il riassunto di un'analisi precedente con cui confrontarla.
     baselines: Mutex<HashMap<PathBuf, spazio_core::history::Snapshot>>,
+    /// Cartella scelta con «Analizza con SpazioLibero» all'avvio.
+    start_path: Mutex<Option<String>>,
+}
+
+/// Scrive (o toglie) la voce del tasto destro di Esplora file con il percorso attuale
+/// del programma (così resta giusta anche dopo un aggiornamento).
+pub(crate) fn apply_explorer_menu(enabled: bool) {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = spazio_core::shellmenu::set(enabled, &exe.to_string_lossy());
+    }
+}
+
+/// La cartella da analizzare passata all'avvio (una volta sola).
+#[tauri::command]
+fn take_start_path(state: State<'_, AppState>) -> Option<String> {
+    state.start_path.lock().unwrap().take()
 }
 
 #[derive(Clone, Serialize)]
@@ -952,12 +969,11 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
     if !auto_mode {
         // Una sola finestra: se SpazioLibero è già aperto, lo porta in primo piano.
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            use tauri::Manager;
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            tray::show_main(app);
+            // «Analizza con SpazioLibero» con il programma già aperto
+            if let Some(p) = spazio_core::shellmenu::path_from_args(args) {
+                let _ = app.emit("analizza", p);
             }
         }));
     }
@@ -965,7 +981,28 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState::default())
+        .manage(AppState { start_path: Mutex::new(spazio_core::shellmenu::path_from_args(std::env::args())), ..Default::default() })
+        .on_window_event(|window, event| {
+            // Chiudendo la finestra resta l'icona vicino all'orologio (se l'utente lo vuole).
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                use tauri::Manager;
+                let app = window.app_handle();
+                let mut s = auto::load(app);
+                if window.label() == "main" && s.tray_on_close && app.tray_by_id("main").is_some() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    if !s.tray_hint_shown {
+                        s.tray_hint_shown = true;
+                        let _ = auto::save(app, &s);
+                        auto::notify(
+                            app,
+                            "SpazioLibero è ancora qui",
+                            "Lo trovi vicino all'orologio. Per chiuderlo del tutto: tasto destro sull'icona › Esci.",
+                        );
+                    }
+                }
+            }
+        })
         .setup(move |app| {
             // Avvio pianificato: nessuna finestra, lavora e si chiude.
             if auto_mode {
@@ -983,6 +1020,11 @@ pub fn run() {
                 hist::record_samples(&h);
                 hist::purge_expired(&h); // Annulla per 7 giorni: scaduti
             });
+            let s = auto::load(app.handle());
+            apply_explorer_menu(s.explorer_menu);
+            if let Err(e) = tray::build(app.handle()) {
+                eprintln!("icona vicino all'orologio non disponibile: {e}");
+            }
             let cfg = app.config().app.windows[0].clone();
             tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
             Ok(())
@@ -1034,6 +1076,7 @@ pub fn run() {
             compress_folder,
             compressed_folders,
             freed_total,
+            take_start_path,
             disk_health,
             open_game_launcher,
             auto::get_settings,

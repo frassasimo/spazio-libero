@@ -1074,7 +1074,7 @@ function bindPicker() {
 }
 
 // ---------- Pulizia automatica ----------
-type Settings = { auto_clean: boolean; frequency: string; warn_enabled: boolean; warn_percent: number; last_run: number; last_freed: number };
+type Settings = { auto_clean: boolean; frequency: string; warn_enabled: boolean; warn_percent: number; last_run: number; last_freed: number; tray_on_close: boolean; tray_hint_shown: boolean; explorer_menu: boolean };
 async function showSettings() {
   const st = await invoke<Settings>("get_settings");
   const targets = await invoke<string[]>("auto_clean_targets");
@@ -1086,6 +1086,14 @@ async function showSettings() {
         <div class="main"><div class="t">Modalità semplice</div>
           <div class="muted">Nel menu restano Panoramica, Fai spazio e Cestino. Il resto lo trovi con «Altre funzioni».</div></div>
         <button class="btn" id="welcome">👋 Rivedi il benvenuto</button></label>
+      <label class="row"><input type="checkbox" id="tray" ${st.tray_on_close ? "checked" : ""}>
+        <span style="font-size:22px">🕒</span>
+        <div class="main"><div class="t">Resta vicino all'orologio quando chiudo la finestra</div>
+          <div class="muted">L'icona mostra lo spazio libero di ogni disco. Per chiudere del tutto: tasto destro sull'icona › Esci.</div></div></label>
+      <label class="row"><input type="checkbox" id="xmenu" ${st.explorer_menu ? "checked" : ""}>
+        <span style="font-size:22px">🖱️</span>
+        <div class="main"><div class="t">«Analizza con SpazioLibero» nel tasto destro</div>
+          <div class="muted">Clic destro su una cartella o un disco in Esplora file. Su Windows 11 è sotto «Mostra altre opzioni».</div></div></label>
     </div>
     <h3>Pulizia automatica</h3><div class="sub">SpazioLibero può lavorare da solo, anche con il programma chiuso.</div>
     <div class="list">
@@ -1107,10 +1115,11 @@ async function showSettings() {
   freq.value = st.frequency; pct.value = String([80, 85, 90, 95].includes(st.warn_percent) ? st.warn_percent : 90);
   const save = async () => {
     const s: Settings = { ...st, auto_clean: app.querySelector<HTMLInputElement>("#auto")!.checked, frequency: freq.value,
-      warn_enabled: app.querySelector<HTMLInputElement>("#warn")!.checked, warn_percent: Number(pct.value) };
+      warn_enabled: app.querySelector<HTMLInputElement>("#warn")!.checked, warn_percent: Number(pct.value),
+      tray_on_close: app.querySelector<HTMLInputElement>("#tray")!.checked, explorer_menu: app.querySelector<HTMLInputElement>("#xmenu")!.checked };
     try { await invoke("set_settings", { settings: s }); toast("✓ Impostazioni salvate"); } catch (e) { toast(String(e)); }
   };
-  app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("#auto,#warn,#freq,#pct").forEach((el) => (el.onchange = save));
+  app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("#auto,#warn,#freq,#pct,#tray,#xmenu").forEach((el) => (el.onchange = save));
   const simpleBox = app.querySelector<HTMLInputElement>("#simple")!;
   simpleBox.onchange = () => { setSimple(simpleBox.checked); toast(simpleBox.checked ? "✓ Modalità semplice accesa" : "✓ Ora vedi tutte le funzioni"); };
   app.querySelector<HTMLButtonElement>("#welcome")!.onclick = (e) => { e.preventDefault(); showWelcome(); };
@@ -1512,8 +1521,19 @@ async function showWelcome() {
   render();
 }
 
+// ---------- Icona vicino all'orologio e tasto destro "Analizza" (idea 16) ----------
+function analyze(path: string) {
+  goTab("dischi");
+  openDrive(path);
+}
+listen<string>("analizza", (e) => analyze(e.payload));
+listen<string>("vai", (e) => goTab(e.payload, true));
+
 showOverview();
-if (localStorage.getItem("benvenutoFatto") !== "1") showWelcome();
+invoke<string | null>("take_start_path").then((p) => {
+  if (p) analyze(p);
+  else if (localStorage.getItem("benvenutoFatto") !== "1") showWelcome();
+}).catch(() => { if (localStorage.getItem("benvenutoFatto") !== "1") showWelcome(); });
 
 // ---------- aggiornamenti ----------
 type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number; checksum_url: string | null };
