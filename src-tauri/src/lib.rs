@@ -1252,20 +1252,10 @@ async fn reduce_hibernation(app: AppHandle) -> Result<(), String> {
     hist::freed_add(&app, before.saturating_sub(hiberfil_bytes()));
     Ok(())
 }
-/// Limita lo spazio dei punti di ripristino al 5% del disco. Restituisce il limite riletto.
+/// Apre il pannello «Protezione sistema» di Windows (punti di ripristino).
 #[tauri::command]
-async fn limit_restore_space(app: AppHandle) -> Result<Option<u64>, String> {
-    let before = system::measure().restore_bytes.unwrap_or(0);
-    let r = system::limit_restore_space()?;
-    hist::freed_add(&app, before.saturating_sub(system::measure().restore_bytes.unwrap_or(before)));
-    Ok(r)
-}
-#[tauri::command]
-async fn delete_old_restore_points(app: AppHandle) -> Result<u64, String> {
-    let before = system::measure().restore_bytes.unwrap_or(0);
-    let n = system::delete_old_restore_points()?;
-    hist::freed_add(&app, before.saturating_sub(system::measure().restore_bytes.unwrap_or(before)));
-    Ok(n)
+fn open_system_protection() -> Result<(), String> {
+    system::open_system_protection()
 }
 #[tauri::command]
 fn is_admin() -> bool {
@@ -1380,9 +1370,8 @@ pub fn run() {
             open_save_locations,
             empty_recycle_bin,
             disable_hibernation,
-            delete_old_restore_points,
             reduce_hibernation,
-            limit_restore_space,
+            open_system_protection,
             is_admin,
             relaunch_as_admin,
             uninstall_program,

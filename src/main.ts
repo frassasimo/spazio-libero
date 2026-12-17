@@ -732,14 +732,12 @@ async function renderHidden() {
     : h.hibernate_reduced ? "Già ridotto: l'avvio rapido funziona, «Iberna» non c'è. Spegnendolo del tutto il PC si accende qualche secondo più lentamente." + adminNote
     : `Serve per «Iberna» e per l'avvio rapido. <b>Riduci</b> libera circa ${human(reduceSaving(h))} e l'avvio rapido continua a funzionare (sparisce solo «Iberna»). <b>Spegni</b> toglie tutto, ma il PC si accende più lentamente.` + adminNote;
   const hiberBtns = h.hibernate_bytes && h.is_admin ? (canReduce ? `<button class="btn primary" data-act="hreduce">Riduci</button>` : "") + `<button class="btn" data-act="hiber">Spegni</button>` : "";
-  // Punti di ripristino: limitare (Windows tiene i recenti) prima di eliminare.
-  const canLimit = h.is_admin && limitAbove(h);
-  const restoreDesc = h.restore_bytes === null ? "Copie di sicurezza di Windows." + adminNote
-    : `${num(h.restore_points ?? 0)} punti · limite: ${h.restore_limit === null ? "?" : limitText(h.restore_limit, h.system_total)}. `
-      + (canLimit ? `<b>Limita al ${RESTORE_PCT}%</b> tiene i punti recenti e Windows cancella da solo i più vecchi${limitSaving(h) ? ` (libera circa ${human(limitSaving(h))})` : ""}. ` : "")
-      + ((h.restore_points ?? 0) > 1 ? "<b>Elimina vecchi</b> tiene solo il più recente." : "");
-  const restoreBtns = (canLimit ? `<button class="btn primary" data-act="rlimit">Limita al ${RESTORE_PCT}%</button>` : "")
-    + (h.is_admin && (h.restore_points ?? 0) > 1 ? `<button class="btn" data-act="restore">Elimina vecchi</button>` : "");
+  // Punti di ripristino: li gestisce il pannello di Windows (l'app non li tocca da sola).
+  const restoreDesc = (h.restore_bytes === null ? "Copie di sicurezza di Windows. "
+    : `${h.restore_points === null ? "" : `${num(h.restore_points)} punti · `}limite: ${h.restore_limit === null ? "?" : limitText(h.restore_limit, h.system_total)}. `)
+    + (limitAbove(h) ? `Ti consiglio un limite del ${RESTORE_PCT}%${limitSaving(h) ? ` (libera circa ${human(limitSaving(h))})` : ""}: Windows tiene i punti recenti e cancella da solo i più vecchi. ` : "")
+    + "Si cambia dal pannello di Windows: scegli il disco C:, poi <b>Configura</b>, sposta la barra e premi <b>Applica</b> (lì c'è anche <b>Elimina</b>).";
+  const restoreBtns = `<button class="btn" data-open="protezione">Apri Protezione sistema</button>`;
   box.innerHTML = `<h3>🕵️ Spazio nascosto di Windows</h3><div class="list">
     ${row("🗑️", "Cestino", `${num(h.recycle_items)} elementi. Svuotandolo li elimini per sempre.`, human(h.recycle_bytes),
       h.recycle_items ? `<button class="btn" data-act="recycle">Svuota</button>` : `<span class="muted">vuoto</span>`)}
@@ -750,18 +748,11 @@ async function renderHidden() {
       : "Spento: gli aggiornamenti usano lo spazio libero del disco. Se falliscono, liberane un po' prima di riprovare.", h.reserved_on ? "≈ 7 GB" : "–", "")}
   </div>`;
   box.querySelectorAll<HTMLElement>(".adm").forEach((a) => (a.onclick = (e) => { e.preventDefault(); invoke("relaunch_as_admin").catch((x) => toast(String(x))); }));
-  const limitDone = async () => {
-    const lim = await invoke<number | null>("limit_restore_space");
-    if (lim !== null && h.system_total && lim > (h.system_total / 100) * (RESTORE_PCT + 1))
-      return `Windows ha tenuto un limite di ${limitText(lim, h.system_total)}: forse lo impone un'altra impostazione di ripristino.`;
-    return `✓ Punti di ripristino limitati al ${RESTORE_PCT}% del disco`;
-  };
+  box.querySelectorAll<HTMLElement>("[data-open]").forEach((b) => (b.onclick = () => invoke("open_system_protection").catch((x) => toast(String(x)))));
   const acts: Record<string, [string, string, () => Promise<unknown>]> = {
     recycle: ["Svuotare il Cestino?", "✓ Cestino svuotato", () => invoke("empty_recycle_bin")],
     hreduce: ["Ridurre il file di ibernazione? «Iberna» sparisce dal menu.", "✓ Ibernazione ridotta: l'avvio rapido resta", () => invoke("reduce_hibernation")],
     hiber: ["Spegnere l'ibernazione e l'avvio rapido?", "✓ Ibernazione spenta", () => invoke("disable_hibernation")],
-    rlimit: [`Limitare i punti di ripristino al ${RESTORE_PCT}% del disco?`, "", limitDone],
-    restore: ["Eliminare i punti di ripristino vecchi?", "✓ Punti di ripristino vecchi eliminati", () => invoke("delete_old_restore_points")],
   };
   box.querySelectorAll<HTMLButtonElement>("[data-act]").forEach((b) => {
     const [q, ok, run] = acts[b.dataset.act!];
@@ -1478,8 +1469,7 @@ function planSteps(d: PlanData): Step[] {
     else
       steps.push({ id: "hiber", title: "Spegni l'ibernazione", desc: "Toglie il file hiberfil.sys. Perdi «Iberna» e l'avvio rapido: il PC si accende qualche secondo più lentamente.", bytes: d.hidden.hibernate_bytes, level: "yellow", admin: true, viaBin: false, run: () => invoke("disable_hibernation") });
   }
-  if (d.hidden && limitAbove(d.hidden) && limitSaving(d.hidden) > 0) steps.push({ id: "rlimit", title: `Limita i punti di ripristino al ${RESTORE_PCT}%`, desc: "Windows tiene i punti più recenti e cancella da solo i più vecchi che non ci stanno.", bytes: limitSaving(d.hidden), upTo: true, level: "yellow", admin: true, viaBin: false, run: () => invoke("limit_restore_space") });
-  else if (d.hidden && (d.hidden.restore_points ?? 0) > 1 && (d.hidden.restore_bytes ?? 0) > 0) steps.push({ id: "restore", title: "Elimina i punti di ripristino vecchi", desc: `Tengo il più recente, tolgo gli altri ${(d.hidden.restore_points ?? 1) - 1}.`, bytes: d.hidden.restore_bytes ?? 0, upTo: true, level: "yellow", admin: true, viaBin: false, run: () => invoke("delete_old_restore_points") });
+  // I punti di ripristino non sono nel piano: si gestiscono dal pannello di Windows (Spazio nascosto).
   // OneDrive: solo le cartelle non toccate da 2 mesi (quelle che usi restano scaricate)
   const old = d.onedrive.flatMap((o) => o.folders).filter((f) => f.last_modified && Date.now() / 1000 - f.last_modified > 60 * 86400);
   if (old.length) {

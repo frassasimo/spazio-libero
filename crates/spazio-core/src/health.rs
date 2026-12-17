@@ -1,5 +1,5 @@
-//! Salute dei dischi: i dati che Windows legge già (Get-PhysicalDisk e
-//! Get-StorageReliabilityCounter). Quando un dato manca si dice "non disponibile",
+//! Salute dei dischi: i dati che Windows legge già (MSFT_PhysicalDisk e
+//! MSFT_StorageReliabilityCounter). Quando un dato manca si dice "non disponibile",
 //! mai un falso "tutto bene".
 
 use serde::{Deserialize, Serialize};
@@ -158,17 +158,11 @@ pub fn parse(json: &str) -> Vec<DiskHealth> {
     raws.iter().map(judge).collect()
 }
 
-/// Script PowerShell: dischi fisici, contatori di affidabilità (servono i permessi
-/// di amministratore) e lettere dei dischi su ognuno.
-pub const SCRIPT: &str = r#"$r=@(); foreach($d in Get-PhysicalDisk){ $c=$null; try { $c = $d | Get-StorageReliabilityCounter -ErrorAction Stop } catch {}
-$l=@(Get-Partition -DiskNumber $d.DeviceId -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | ForEach-Object { [string]$_.DriveLetter })
-$r += [pscustomobject]@{ Number=[int]$d.DeviceId; Name=$d.FriendlyName; Media=[string]$d.MediaType; Bus=[string]$d.BusType; Health=[string]$d.HealthStatus; Size=[uint64]$d.Size;
-Wear=$c.Wear; Temp=$c.Temperature; TempMax=$c.TemperatureMax; Hours=$c.PowerOnHours; ReadErr=$c.ReadErrorsUncorrected; WriteErr=$c.WriteErrorsUncorrected; Letters=$l } }
-ConvertTo-Json -InputObject $r -Depth 3 -Compress"#;
-
+/// Dischi fisici, contatori di affidabilità (servono i permessi di
+/// amministratore) e lettere dei dischi, letti da WMI.
 #[cfg(windows)]
 pub fn check() -> Vec<DiskHealth> {
-    crate::system::powershell(SCRIPT).map(|s| parse(&s)).unwrap_or_default()
+    crate::wmiq::physical_disks().iter().map(judge).collect()
 }
 
 #[cfg(not(windows))]

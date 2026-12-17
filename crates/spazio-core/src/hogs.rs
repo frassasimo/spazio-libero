@@ -69,7 +69,7 @@ fn settings(id: &'static str, label: &'static str) -> Option<HogAction> {
 
 // ---------- regole pure (testabili) ----------
 
-/// Un driver di terze parti nel DriverStore (da Get-WindowsDriver).
+/// Un driver di terze parti nel DriverStore (da `pnputil /enum-drivers`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct DriverEntry {
@@ -91,6 +91,33 @@ fn version_key(v: &str) -> Vec<u64> {
 
 fn inf_name(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase()
+}
+
+/// Legge l'uscita di `pnputil /enum-drivers`. Le etichette cambiano con la lingua
+/// di Windows, quindi riconosco i campi dal valore: oemNN.inf, nome .inf originale,
+/// {GUID} della classe, «data versione». Il produttore segue il nome originale,
+/// il tipo precede il GUID.
+pub fn parse_pnputil(out: &str) -> Vec<DriverEntry> {
+    let mut list = Vec::new();
+    for block in out.replace("\r\n", "\n").split("\n\n") {
+        let vals: Vec<&str> = block.lines().filter_map(|l| l.split_once(':').map(|(_, v)| v.trim())).collect();
+        let Some(published) = vals.iter().find(|v| is_oem_inf(v)) else { continue };
+        let Some(oi) = vals.iter().position(|v| v.to_ascii_lowercase().ends_with(".inf") && !is_oem_inf(v)) else { continue };
+        let gi = vals.iter().position(|v| v.starts_with('{'));
+        let version = vals.iter().find_map(|v| {
+            let (date, ver) = v.rsplit_once(' ')?;
+            (!date.trim().is_empty() && ver.split('.').count() >= 3 && ver.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
+                .then(|| ver.to_string())
+        });
+        list.push(DriverEntry {
+            driver: published.to_string(),
+            original_file_name: vals[oi].to_string(),
+            provider_name: vals.get(oi + 1).filter(|v| !v.starts_with('{')).map(|v| v.to_string()),
+            class_name: gi.and_then(|g| g.checked_sub(1)).filter(|&c| c > oi + 1).map(|c| vals[c].to_string()),
+            version,
+        });
+    }
+    list
 }
 
 /// Versioni vecchie dello stesso driver: stesso file .inf, produttore e tipo,
@@ -317,7 +344,7 @@ fn winsxs(env: &Env) -> Option<Hog> {
 #[cfg(windows)]
 mod win {
     use super::*;
-    use crate::system::{is_admin, powershell, run_hidden};
+    use crate::system::{is_admin, run_hidden};
 
     pub fn drivers() -> Option<Hog> {
         if !is_admin() {
@@ -364,35 +391,34 @@ mod win {
     }
 
     pub fn driver_list() -> Result<(Vec<DriverEntry>, Vec<usize>), String> {
-        let json = powershell(
-            "Get-WindowsDriver -Online | Select-Object Driver,OriginalFileName,ProviderName,ClassName,Version | ConvertTo-Json -Compress",
-        )?;
-        let json = json.trim();
-        let list: Vec<DriverEntry> = if json.starts_with('[') {
-            serde_json::from_str(json).map_err(|e| e.to_string())?
-        } else if json.starts_with('{') {
-            vec![serde_json::from_str(json).map_err(|e| e.to_string())?]
-        } else {
-            vec![]
-        };
+        let out = run_hidden("pnputil", &["/enum-drivers"])?;
+        let mut list = parse_pnputil(&out);
+        // Cartella del pacchetto nel DriverStore (per misurarlo), dal registro di Windows.
+        let db = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey("SYSTEM\\DriverDatabase\\DriverInfFiles").ok();
+        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        for d in &mut list {
+            let pkg: Option<String> = db.as_ref().and_then(|k| k.open_subkey(&d.driver).ok()).and_then(|k| k.get_value("Active").ok());
+            if let Some(p) = pkg {
+                d.original_file_name = format!("{windir}\\System32\\DriverStore\\FileRepository\\{p}\\{}", d.original_file_name);
+            }
+        }
         let old = old_drivers(&list);
         Ok((list, old))
     }
 
     fn driver_size(d: &DriverEntry) -> u64 {
-        Path::new(&d.original_file_name).parent().map(dir_size).unwrap_or(0)
+        let p = Path::new(&d.original_file_name);
+        if !p.is_absolute() {
+            return 0; // cartella non trovata nel registro: meglio «?» che misurare la cartella sbagliata
+        }
+        p.parent().map(dir_size).unwrap_or(0)
     }
 
     pub fn shadow() -> Option<Hog> {
         if !is_admin() {
             return None;
         }
-        let out = powershell("Get-CimInstance Win32_ShadowStorage | ForEach-Object { \"$($_.MaxSpace);$($_.UsedSpace)\" }").ok()?;
-        let rows: Vec<(u64, u64)> = out
-            .lines()
-            .filter_map(|l| l.trim().split_once(';'))
-            .filter_map(|(m, u)| Some((m.trim().parse().ok()?, u.trim().parse().ok()?)))
-            .collect();
+        let rows = crate::wmiq::shadow_storage()?;
         if rows.is_empty() {
             return None;
         }
@@ -407,32 +433,11 @@ mod win {
             freeable: None,
             level: if unbounded { Level::Warn } else { Level::Ok },
             text: if unbounded {
-                format!("Lo spazio per i punti di ripristino non ha limite (ora ne usano {}). Ti consiglio «Limita al 5%» in Spazio nascosto: i punti più vecchi si cancellano da soli.", human(used))
+                format!("Lo spazio per i punti di ripristino non ha limite (ora ne usano {}). In Spazio nascosto, «Apri Protezione sistema» ti porta al pannello di Windows dove metti un limite (consiglio il 5%): i punti più vecchi si cancellano da soli.", human(used))
             } else {
                 format!("Lo spazio per i punti di ripristino ha un limite. Ora ne usano {}.", human(used))
             },
-            // Il pulsante «Limita al 5%» è nella sezione Spazio nascosto, accanto a «Elimina vecchi».
-            action: None,
-        })
-    }
-
-    pub fn reserved() -> Option<Hog> {
-        if !is_admin() {
-            return None;
-        }
-        let s = powershell("(Get-WindowsReservedStorageState).ReservedStorageState").ok()?;
-        let on = s.trim().eq_ignore_ascii_case("Enabled");
-        Some(Hog {
-            id: "reserved",
-            name: "Spazio riservato agli aggiornamenti",
-            bytes: None,
-            freeable: None,
-            level: Level::Info,
-            text: if on {
-                "Windows tiene da parte circa 7 GB per installare gli aggiornamenti senza problemi. Ti consiglio di lasciarlo acceso.".into()
-            } else {
-                "Lo spazio riservato agli aggiornamenti è spento.".into()
-            },
+            // Il pulsante per il pannello di Windows è nella sezione Spazio nascosto.
             action: None,
         })
     }
@@ -493,9 +498,6 @@ mod win {
                 run_hidden("dism.exe", &["/Online", "/Cleanup-Image", "/StartComponentCleanup", "/Quiet", "/NoRestart"])
                     .map(|_| Done::msg("Pulizia dei componenti di Windows completata."))
             }
-            "limit_shadow" => {
-                crate::system::limit_restore_space().map(|_| Done::msg("Limite impostato al 5% del disco."))
-            }
             _ => Err("Azione sconosciuta".into()),
         }
     }
@@ -531,7 +533,7 @@ pub fn measure(env: &Env) -> Vec<Hog> {
     let mut checks: Vec<fn(&Env) -> Option<Hog>> =
         vec![installer, cbs_logs, capability_wal, search_index, nvidia, recall, windows_old, winsxs];
     #[cfg(windows)]
-    checks.extend([(|_| win::drivers()) as fn(&Env) -> Option<Hog>, |_| win::shadow(), |_| win::reserved()]);
+    checks.extend([(|_| win::drivers()) as fn(&Env) -> Option<Hog>, |_| win::shadow()]);
     let mut out: Vec<Hog> = checks.par_iter().filter_map(|c| c(env)).collect();
     // prima i problemi più grossi
     out.sort_by_key(|h| (std::cmp::Reverse(h.level as u8), std::cmp::Reverse(h.freeable.or(h.bytes).unwrap_or(0))));
@@ -587,6 +589,19 @@ mod tests {
             d("oem5.inf", "altro.inf", "1.0"),
         ];
         assert_eq!(old_drivers(&list), vec![0, 2]);
+    }
+
+    #[test]
+    fn pnputil_italiano() {
+        let out = "Utilità PnP Microsoft\r\n\r\nNome pubblicato:     oem3.inf\r\nNome originale:      nvlddmkm.inf\r\nNome provider:       NVIDIA\r\nNome classe:         Schede video\r\nGUID classe:         {4d36e968-e325-11ce-bfc1-08002be10318}\r\nVersione driver:     23/05/2023 31.0.15.3623\r\nNome firmatario:     Microsoft Windows Hardware Compatibility Publisher\r\n\r\nNome pubblicato:     oem7.inf\r\nNome originale:      nvlddmkm.inf\r\nNome provider:       NVIDIA\r\nNome classe:         Schede video\r\nGUID classe:         {4d36e968-e325-11ce-bfc1-08002be10318}\r\nVersione driver:     10/01/2024 31.0.15.5222\r\nNome firmatario:     Microsoft Windows Hardware Compatibility Publisher\r\n";
+        let l = parse_pnputil(out);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].driver, "oem3.inf");
+        assert_eq!(l[0].original_file_name, "nvlddmkm.inf");
+        assert_eq!(l[0].provider_name.as_deref(), Some("NVIDIA"));
+        assert_eq!(l[0].class_name.as_deref(), Some("Schede video"));
+        assert_eq!(l[1].version.as_deref(), Some("31.0.15.5222"));
+        assert_eq!(old_drivers(&l), vec![0]);
     }
 
     #[test]

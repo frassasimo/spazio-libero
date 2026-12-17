@@ -73,18 +73,6 @@ mod win {
         unsafe { IsUserAnAdmin() != 0 }
     }
 
-    pub fn powershell(script: &str) -> Result<String, String> {
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .creation_flags(NO_WINDOW)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
-    }
-
     pub fn measure() -> HiddenSpace {
         let mut h = HiddenSpace { is_admin: is_admin(), ..Default::default() };
         let mut info: SHQUERYRBINFO = unsafe { std::mem::zeroed() };
@@ -103,14 +91,8 @@ mod win {
             .map(|d| d.total)
             .unwrap_or(0);
         if h.is_admin {
-            h.restore_bytes = powershell("(Get-CimInstance Win32_ShadowStorage | Measure-Object -Property UsedSpace -Sum).Sum")
-                .ok()
-                .map(|s| first_number(&s).unwrap_or(0));
-            h.restore_points = powershell("@(Get-CimInstance Win32_ShadowCopy).Count").ok().and_then(|s| first_number(&s));
+            h.restore_bytes = crate::wmiq::shadow_storage().map(|v| v.iter().map(|r| r.1).sum());
             h.restore_limit = restore_limit();
-            h.reserved_on = powershell("(Get-WindowsReservedStorageState).ReservedStorageState")
-                .ok()
-                .map(|s| s.trim().eq_ignore_ascii_case("Enabled"));
         }
         h
     }
@@ -124,8 +106,7 @@ mod win {
 
     /// Limite più alto tra quelli dei dischi con punti di ripristino.
     pub fn restore_limit() -> Option<u64> {
-        let s = powershell("Get-CimInstance Win32_ShadowStorage | ForEach-Object { $_.MaxSpace }").ok()?;
-        s.lines().filter_map(|l| l.trim().parse::<u64>().ok()).max()
+        crate::wmiq::shadow_storage()?.iter().map(|r| r.0).max()
     }
 
     /// Riduce il file di ibernazione (powercfg /h /type reduced): l'avvio rapido
@@ -137,19 +118,11 @@ mod win {
         super::run_hidden("powercfg", &["/hibernate", "/type", "reduced"]).map(|_| ())
     }
 
-    /// Limita lo spazio dei punti di ripristino del disco di sistema a RESTORE_PCT%.
-    /// Windows cancella da solo i punti più vecchi che non ci stanno.
-    /// Restituisce il limite riletto dopo la modifica (per controllare che Windows l'abbia preso).
-    pub fn limit_restore_space() -> Result<Option<u64>, String> {
-        if !is_admin() {
-            return Err("Serve l'amministratore".into());
-        }
-        let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-        super::run_hidden(
-            "vssadmin",
-            &["resize", "shadowstorage", &format!("/for={sys}"), &format!("/on={sys}"), &format!("/maxsize={}%", super::RESTORE_PCT)],
-        )?;
-        Ok(restore_limit())
+    /// Apre il pannello «Protezione sistema» di Windows, dove l'utente limita o
+    /// elimina i punti di ripristino. L'app non li tocca più da sola: i comandi
+    /// che lo fanno sono gli stessi dei ransomware e Defender bloccava l'app.
+    pub fn open_system_protection() -> Result<(), String> {
+        Command::new("SystemPropertiesProtection.exe").spawn().map(|_| ()).map_err(|e| e.to_string())
     }
 
     /// Byte nel Cestino di un solo disco (es. "C:\\").
@@ -176,18 +149,6 @@ mod win {
         if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stdout).trim().to_string()) }
     }
 
-    /// Elimina tutti i punti di ripristino tranne il più recente (come fa Pulizia disco).
-    pub fn delete_old_restore_points() -> Result<u64, String> {
-        if !is_admin() {
-            return Err("Serve l'amministratore".into());
-        }
-        let s = powershell(
-            "$old = @(Get-CimInstance Win32_ShadowCopy | Sort-Object InstallDate | Select-Object -SkipLast 1); \
-             $old | Remove-CimInstance; $old.Count",
-        )?;
-        Ok(first_number(&s).unwrap_or(0))
-    }
-
     /// Riapre SpazioLibero come amministratore (Windows chiede conferma) e chiude questa copia.
     pub fn relaunch_as_admin() -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -201,7 +162,6 @@ mod win {
 }
 
 #[cfg(windows)]
-pub(crate) use win::powershell;
 
 /// Esegue un programma di Windows senza finestra. Restituisce l'output o l'errore.
 #[cfg(windows)]
@@ -218,7 +178,7 @@ pub(crate) fn run_hidden(exe: &str, args: &[&str]) -> Result<String, String> {
 
 #[cfg(windows)]
 pub use win::{
-    delete_old_restore_points, disable_hibernation, empty_recycle_bin, is_admin, limit_restore_space, measure, recycle_bytes_on, reduce_hibernation,
+    disable_hibernation, empty_recycle_bin, is_admin, measure, open_system_protection, recycle_bytes_on, reduce_hibernation,
     relaunch_as_admin,
 };
 
@@ -231,8 +191,7 @@ mod other {
     pub fn empty_recycle_bin() -> Result<(), String> { Err("Solo su Windows".into()) }
     pub fn disable_hibernation() -> Result<(), String> { Err("Solo su Windows".into()) }
     pub fn reduce_hibernation() -> Result<(), String> { Err("Solo su Windows".into()) }
-    pub fn limit_restore_space() -> Result<Option<u64>, String> { Err("Solo su Windows".into()) }
-    pub fn delete_old_restore_points() -> Result<u64, String> { Err("Solo su Windows".into()) }
+    pub fn open_system_protection() -> Result<(), String> { Err("Solo su Windows".into()) }
     pub fn relaunch_as_admin() -> Result<(), String> { Err("Solo su Windows".into()) }
 }
 #[cfg(not(windows))]

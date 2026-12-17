@@ -30,6 +30,8 @@ pub mod shellmenu;
 pub mod suggest;
 pub mod system;
 pub mod undo;
+#[cfg(windows)]
+pub mod wmiq;
 
 /// Nei test: rende assoluto un percorso stile "/a/b" anche su Windows ("C:/a/b").
 #[cfg(test)]
