@@ -240,3 +240,27 @@ pub fn freed_add(app: &AppHandle, bytes: u64) {
         let _ = std::fs::write(p, serde_json::to_string(&f).unwrap_or_default());
     }
 }
+
+// ---------- Catalogo dell'archivio (idea 18) ----------
+
+pub fn catalog_dir(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_config_dir().ok()?.join("catalogo");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+pub fn catalog(app: &AppHandle) -> Vec<spazio_core::archive::Entry> {
+    catalog_dir(app).map(|d| spazio_core::archive::load(&d.join("catalogo.json"))).unwrap_or_default()
+}
+
+pub fn catalog_add(app: &AppHandle, items: Vec<spazio_core::archive::Entry>) {
+    let Some(d) = catalog_dir(app) else { return };
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = d.join("catalogo.json");
+    let mut list = spazio_core::archive::load(&f);
+    for it in items {
+        list.retain(|e| !(e.disk_serial == it.disk_serial && e.dest.eq_ignore_ascii_case(&it.dest)));
+        list.push(it);
+    }
+    spazio_core::archive::save(&f, &list);
+}

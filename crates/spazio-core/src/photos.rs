@@ -55,7 +55,7 @@ pub fn dhash(img: &DynamicImage) -> u64 {
     h
 }
 
-fn thumb_data_url(img: &DynamicImage) -> String {
+pub(crate) fn thumb_data_url(img: &DynamicImage) -> String {
     let t = img.thumbnail(160, 160).to_rgb8();
     let mut buf = Cursor::new(Vec::new());
     if image::DynamicImage::ImageRgb8(t)

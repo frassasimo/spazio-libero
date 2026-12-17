@@ -1072,6 +1072,112 @@ async function showGames(reload = false) {
   });
 }
 
+// ---------- Archivio su disco esterno, con catalogo (idea 18) ----------
+type CandFolder = { folder: string; size: number; count: number; newest: number; videos: number; photos: number };
+type CatalogHit = { name: string; original: string; dest: string; size: number; modified: number; disk_label: string; disk_serial: number; archived: number; connected: string; thumb_data: string };
+type CatalogInfo = { count: number; bytes: number; disks: string[]; hits: CatalogHit[] };
+let archQuery = "";
+let archSrc = "";
+let archDest = "";
+let archYears = 2;
+let archCands: CandFolder[] | null = null;
+const archSel = new Set<string>();
+async function showArchive() {
+  const [info] = await Promise.all([invoke<CatalogInfo>("catalog_search", { query: archQuery }), loadHealth(), refreshScans()]);
+  drives = await invoke<Drive[]>("list_drives");
+  if (current !== "archivio") return;
+  const L = (d: string) => esc(d.replace(/\\$/, ""));
+  const sources = drives.filter((d) => d.kind === "fixed" && scans.some((s) => norm(s.root).startsWith(norm(d.path))));
+  if (!archSrc || !sources.some((d) => d.path === archSrc)) archSrc = sources.find((d) => d.media !== "usb")?.path ?? sources[0]?.path ?? "";
+  const targets = drives.filter((d) => d.path !== archSrc && d.kind !== "cdrom" && d.kind !== "network")
+    .sort((a, b) => Number(b.kind === "removable" || b.media === "usb") - Number(a.kind === "removable" || a.media === "usb"));
+  if (!archDest || !targets.some((d) => d.path === archDest)) archDest = targets[0]?.path ?? "";
+  const dest = drives.find((d) => d.path === archDest);
+  const stick = dest && (dest.media === "usb" || dest.media === "sd" || dest.kind === "removable") && dest.total < 300e9;
+  const chosen = (archCands ?? []).filter((c) => archSel.has(c.folder));
+  const sum = chosen.reduce((a, c) => a + c.size, 0), cnt = chosen.reduce((a, c) => a + c.count, 0);
+  app.innerHTML = `<h2>Archivio esterno</h2><div class="sub">Sposta foto e video vecchi su un disco esterno e ritrovali sempre: il catalogo resta sul PC anche quando il disco è scollegato.</div>
+    <h3>🔎 Cerca nell'archivio</h3>
+    <div class="toolbar"><input type="text" id="aq" placeholder="es. matrimonio, 2018, vacanze…" value="${esc(archQuery)}" size="34">
+      <span class="muted">${info.count ? `${num(info.count)} file · ${human(info.bytes)} su ${info.disks.map(esc).join(", ")}` : "L'archivio è vuoto: archivia qualcosa qui sotto."}</span></div>
+    ${archQuery.trim() ? `<div class="list" style="margin-bottom:22px">${info.hits.length ? info.hits.map((h, i) => {
+      const folder = h.dest.split("\\").slice(2, -1).join("\\") || "Archivio SpazioLibero";
+      return `<div class="row">${h.thumb_data ? `<img src="${h.thumb_data}" style="width:48px;height:48px;object-fit:cover;border-radius:8px">` : `<span style="font-size:26px;width:48px;text-align:center">${/\.(mp4|mov|mkv|avi|wmv|m4v)$/i.test(h.name) ? "🎬" : "🖼️"}</span>`}
+        <div class="main"><div class="t">${esc(h.name)}</div><div class="muted">sul disco <b>${esc(h.disk_label)}</b>, cartella ${esc(folder)} · ${date(h.modified)}</div></div>
+        <div class="num">${human(h.size)}</div>
+        <div class="btns">${h.connected ? `<span class="dbadge ssd">collegato (${L(h.connected)})</span><button class="btn" data-open="${i}">📂 Mostra</button>` : `<span class="muted">scollegato</span>`}</div></div>`;
+    }).join("") : `<div class="row"><div class="main muted">Niente con «${esc(archQuery)}» nell'archivio.</div></div>`}</div>` : ""}
+    <h3 style="margin-top:22px">📦 Archivia foto e video vecchi</h3>
+    ${!sources.length ? `<div class="muted">Prima analizza il disco da liberare in <a href="#" id="toexp">Esplora i dischi</a>: poi ti propongo le cartelle con foto e video vecchi.</div>`
+      : !targets.length ? `<div class="muted">Collega un disco esterno (o una chiavetta) e premi <a href="#" id="again">Aggiorna</a>.</div>`
+      : `<div class="toolbar">
+        <span class="muted">Libera</span><select id="asrc">${sources.map((d) => `<option value="${esc(d.path)}" ${d.path === archSrc ? "selected" : ""}>${L(d.path)} · ${human(d.free)} liberi</option>`).join("")}</select>
+        <span class="muted">file non toccati da</span><select id="ayears">${[1, 2, 3, 5].map((y) => `<option value="${y}" ${y === archYears ? "selected" : ""}>${y} ${y === 1 ? "anno" : "anni"}</option>`).join("")}</select>
+        <span class="muted">sul disco</span><select id="adest">${targets.map((d) => `<option value="${esc(d.path)}" ${d.path === archDest ? "selected" : ""}>${esc(d.label || "Disco")} (${L(d.path)}) · ${human(d.free)} liberi</option>`).join("")}</select></div>
+      ${dest && healthWarning(dest.path) ? `<div class="hwarn" style="margin-bottom:8px">⚠️ ${esc(healthWarning(dest.path))}</div>` : ""}
+      ${dest && dest.kind === "fixed" && dest.media !== "usb" ? `<div class="muted" style="margin-bottom:8px">ℹ️ ${L(dest.path)} è un disco interno: va bene, ma se si guasta il PC perdi anche l'archivio. Meglio un disco esterno.</div>` : ""}
+      ${stick ? `<div class="hwarn" style="margin-bottom:8px">⚠️ Una sola copia su una chiavetta è fragile: meglio un disco esterno vero, o tieni una seconda copia.</div>` : ""}
+      <div id="acands">${archCands === null ? `<div class="loader indet"><div></div></div>` : !archCands.length ? `<div class="muted">Nessuna cartella con foto o video più vecchi di ${archYears} ${archYears === 1 ? "anno" : "anni"} (almeno 50 MB).</div>`
+        : `<div class="list">${archCands.map((c) => `<label class="row"><input type="checkbox" data-f="${esc(c.folder)}" ${archSel.has(c.folder) ? "checked" : ""}>
+          <span style="font-size:22px">${c.videos >= c.photos ? "🎬" : "🖼️"}</span>
+          <div class="main"><div class="t" style="overflow-wrap:anywhere">${esc(c.folder)}</div><div class="muted">${c.videos ? `${num(c.videos)} video ` : ""}${c.photos ? `${num(c.photos)} foto ` : ""}· il più recente del ${date(c.newest)}</div></div>
+          <div class="num">${human(c.size)}</div></label>`).join("")}</div>
+        <div class="toolbar plan-go"><button class="btn primary big" id="arun" ${cnt ? "" : "disabled"}>📦 Archivia ${num(cnt)} file (${human(sum)})</button>
+          <span class="muted">Copio, controllo ogni copia byte per byte, poi metto gli originali nel Cestino (7 giorni per ripensarci).</span></div>`}</div>`}`;
+  const aq = app.querySelector<HTMLInputElement>("#aq")!;
+  aq.oninput = () => { archQuery = aq.value; clearTimeout((aq as any).t); (aq as any).t = setTimeout(async () => { await showArchive(); const n = app.querySelector<HTMLInputElement>("#aq")!; n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 300); };
+  app.querySelectorAll<HTMLButtonElement>("[data-open]").forEach((b) => (b.onclick = () => { const h = info.hits[Number(b.dataset.open)]; invoke("catalog_open", { drive: h.connected, dest: h.dest }).catch((e) => toast(String(e))); }));
+  app.querySelector("#toexp")?.addEventListener("click", (e) => { e.preventDefault(); goTab("dischi", true); });
+  app.querySelector("#again")?.addEventListener("click", (e) => { e.preventDefault(); showArchive(); });
+  const reload = () => { archCands = null; archSel.clear(); showArchive(); };
+  const sel = (id: string, f: (v: string) => void) => { const el = app.querySelector<HTMLSelectElement>(id); if (el) el.onchange = () => { f(el.value); reload(); }; };
+  sel("#asrc", (v) => (archSrc = v));
+  sel("#ayears", (v) => (archYears = Number(v)));
+  sel("#adest", (v) => { archDest = v; });
+  app.querySelectorAll<HTMLInputElement>("[data-f]").forEach((c) => (c.onchange = () => { c.checked ? archSel.add(c.dataset.f!) : archSel.delete(c.dataset.f!); showArchive(); }));
+  app.querySelector<HTMLButtonElement>("#arun")?.addEventListener("click", () => confirmArchive(chosen, sum, cnt, dest!));
+  if (archCands === null && archSrc && targets.length) {
+    archCands = await invoke<CandFolder[]>("archive_candidates", { drive: archSrc, olderDays: archYears * 365 }).catch((e) => { toast(String(e)); return []; });
+    archCands.forEach((c) => archSel.add(c.folder));
+    if (current === "archivio") showArchive();
+  }
+}
+
+function confirmArchive(chosen: CandFolder[], sum: number, cnt: number, dest: Drive) {
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  const D = dest.path.replace(/\\$/, "");
+  overlay.innerHTML = `<div class="scanbox" style="max-width:520px;text-align:left"><h3 style="margin-top:0">Archivio ${num(cnt)} file su ${esc(dest.label || "Disco")} (${esc(D)})?</h3>
+    <ul class="muted" style="margin:0 0 0 18px;padding:0;line-height:1.6">
+      <li>${human(sum)} da ${chosen.length} ${chosen.length === 1 ? "cartella" : "cartelle"}, nella cartella «Archivio SpazioLibero» di ${esc(D)}.</li>
+      <li>Controllo ogni copia: se una non è identica, quell'originale resta dov'è.</li>
+      <li>Gli originali vanno nel Cestino per 7 giorni: svuotalo per liberare subito lo spazio.</li>
+      <li>Non scollegare il disco finché non ho finito.</li></ul>
+    <div class="actions" style="margin-top:16px;justify-content:flex-end"><button class="btn" id="no">Annulla</button><button class="btn primary" id="yes">Archivia</button></div></div>`;
+  document.body.appendChild(overlay);
+  overlay.querySelector<HTMLButtonElement>("#no")!.onclick = () => overlay.remove();
+  overlay.querySelector<HTMLButtonElement>("#yes")!.onclick = async () => {
+    overlay.innerHTML = `<div class="scanbox" style="min-width:420px"><div class="bignum" id="mvpct">0%</div>
+      <div class="loader"><div id="mvbar" style="width:0%"></div></div><div class="muted" id="mvtxt">Copio su ${esc(D)}…</div></div>`;
+    const un = await listen<{ done: number; total: number; current: string }>("move-progress", (e) => {
+      const p = e.payload.total ? Math.min(100, (e.payload.done / e.payload.total) * 100) : 0;
+      overlay.querySelector("#mvpct")!.textContent = `${p.toFixed(0)}%`;
+      (overlay.querySelector("#mvbar") as HTMLElement).style.width = `${p}%`;
+      overlay.querySelector("#mvtxt")!.textContent = `${e.payload.current} · ${human(e.payload.done)} di ${human(e.payload.total)}`;
+    });
+    try {
+      const r = await invoke<{ copied: number; bytes: number; failed: { source: string; message: string }[]; disk: string }>("archive_run",
+        { drive: archSrc, folders: chosen.map((c) => c.folder), olderDays: archYears * 365, dest: dest.path });
+      toast(`✓ ${num(r.copied)} file (${human(r.bytes)}) archiviati su ${r.disk}. Gli originali sono nel Cestino.` + (r.failed.length ? ` ${r.failed.length} non copiati: ${r.failed[0].message}` : ""));
+    } catch (e) { toast(String(e)); }
+    un();
+    overlay.remove();
+    archCands = null;
+    archSel.clear();
+    showArchive();
+  };
+}
+
 // ---------- Foto e video doppi ----------
 type Photo = { path: string; size: number; modified: number; width: number; height: number; thumb: string; keep: boolean };
 type PGroup = { kind: "identical" | "similar"; category: string; wasted: number; items: Photo[] };
@@ -1498,7 +1604,7 @@ function showDischi() {
   showHome();
 
 }
-const views: Record<string, () => void> = { panoramica: showOverview, piano: () => showPlan(), dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), giochi: () => showGames(), foto: () => showPhotos(), impostazioni: showSettings, cestino: showBin, suggerimenti: showSuggestions };
+const views: Record<string, () => void> = { panoramica: showOverview, piano: () => showPlan(), dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), giochi: () => showGames(), foto: () => showPhotos(), archivio: () => showArchive(), impostazioni: showSettings, cestino: showBin, suggerimenti: showSuggestions };
 const SIMPLE_TABS = ["panoramica", "piano", "cestino", "impostazioni"];
 function goTab(tab: string, render = false) {
   if (tab !== current) { selected.clear(); photoPreselect = true; }

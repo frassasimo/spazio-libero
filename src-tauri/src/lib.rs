@@ -665,6 +665,153 @@ async fn trash_dup_copy(
     move_to_trash(vec![remove], state).await
 }
 
+/// Cartelle con foto e video vecchi da archiviare, dall'analisi del disco.
+#[tauri::command]
+fn archive_candidates(drive: String, older_days: u64, state: State<'_, AppState>) -> Result<Vec<spazio_core::archive::CandFolder>, String> {
+    let scans = state.scans.lock().unwrap();
+    let root = PathBuf::from(&drive);
+    let trees: Vec<(&PathBuf, &scan::Node)> = scans.iter().filter(|(r, _)| spazio_core::safety::is_under(r, &root)).collect();
+    if trees.is_empty() {
+        return Err("Analizza prima il disco in Esplora: poi ti dico quali foto e video vecchi puoi archiviare.".into());
+    }
+    // l'analisi più ampia (di solito il disco intero)
+    let (r, t) = trees.iter().min_by_key(|(r, _)| r.as_os_str().len()).unwrap();
+    Ok(spazio_core::archive::candidates(t, r, older_days, hist::now()))
+}
+
+#[derive(Serialize)]
+struct ArchiveResult {
+    copied: u64,
+    bytes: u64,
+    failed: Vec<spazio_core::archive::Copied>,
+    disk: String,
+}
+
+/// Copia sul disco esterno, controlla ogni copia, aggiorna il catalogo e mette gli
+/// originali nel Cestino (Annulla per 7 giorni).
+#[tauri::command]
+async fn archive_run(
+    drive: String,
+    folders: Vec<String>,
+    older_days: u64,
+    dest: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ArchiveResult, String> {
+    let cands = archive_candidates(drive.clone(), older_days, state.clone())?;
+    let files: Vec<(PathBuf, u64)> = cands.into_iter().filter(|c| folders.iter().any(|f| f.eq_ignore_ascii_case(&c.folder))).flat_map(|c| c.files).collect();
+    if files.is_empty() {
+        return Err("Nessun file da archiviare".into());
+    }
+    let d = drives::list().into_iter().find(|x| x.path.eq_ignore_ascii_case(&dest)).ok_or("Disco esterno non trovato")?;
+    if d.path.eq_ignore_ascii_case(&drive) {
+        return Err("Scegli un disco diverso da quello da liberare".into());
+    }
+    let total: u64 = files.iter().map(|f| f.1).sum();
+    if d.free < total + 500_000_000 {
+        return Err(format!("Spazio insufficiente su {}: servono {}, liberi {}", d.path.trim_end_matches('\\'), spazio_core::suggest::human(total), spazio_core::suggest::human(d.free)));
+    }
+    let (app2, dpath) = (app.clone(), d.path.clone());
+    let thumbs = hist::catalog_dir(&app).unwrap_or_default();
+    let (copied, entries) = tauri::async_runtime::spawn_blocking(move || {
+        let (mut done, mut last) = (0u64, Instant::now());
+        let mut out = Vec::new();
+        let mut entries = Vec::new();
+        for (p, _) in &files {
+            let current = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let c = spazio_core::archive::copy_verified(p, Path::new(&dpath), &mut |n| {
+                done += n;
+                if last.elapsed() > Duration::from_millis(150) {
+                    last = Instant::now();
+                    let _ = app2.emit("move-progress", MoveProgress { done, total, current: current.clone() });
+                }
+            });
+            if c.ok {
+                let modified = std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+                entries.push(spazio_core::archive::Entry {
+                    name: current,
+                    original: c.source.clone(),
+                    dest: c.dest.clone(),
+                    size: c.size,
+                    modified,
+                    disk_label: String::new(),
+                    disk_serial: 0,
+                    archived: hist::now(),
+                    thumb: spazio_core::archive::make_thumb(p, &thumbs),
+                });
+            }
+            out.push(c);
+        }
+        (out, entries)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let label = if d.label.is_empty() { format!("Disco {}", d.path.trim_end_matches('\\')) } else { d.label.clone() };
+    hist::catalog_add(&app, entries.into_iter().map(|mut e| { e.disk_label = label.clone(); e.disk_serial = d.serial; e }).collect());
+    let ok: Vec<String> = copied.iter().filter(|c| c.ok).map(|c| c.source.clone()).collect();
+    let bytes = copied.iter().filter(|c| c.ok).map(|c| c.size).sum();
+    // originali nel Cestino, annotati per Annulla (7 giorni)
+    let trashed = move_to_trash(ok.clone(), state).await.unwrap_or_default();
+    let items: Vec<(PathBuf, u64)> = trashed
+        .iter()
+        .filter(|o| o.ok)
+        .filter_map(|o| copied.iter().find(|c| c.source == o.path).map(|c| (PathBuf::from(&o.path), c.size)))
+        .collect();
+    hist::journal_add(&app, &items, &format!("Archiviato su {label}"));
+    Ok(ArchiveResult { copied: ok.len() as u64, bytes, failed: copied.into_iter().filter(|c| !c.ok).collect(), disk: label })
+}
+
+#[derive(Serialize)]
+struct CatalogHit {
+    #[serde(flatten)]
+    entry: spazio_core::archive::Entry,
+    /// Lettera del disco se è collegato adesso ("" se scollegato).
+    connected: String,
+    thumb_data: String,
+}
+
+#[derive(Serialize)]
+struct CatalogInfo {
+    count: u64,
+    bytes: u64,
+    disks: Vec<String>,
+    hits: Vec<CatalogHit>,
+}
+
+/// Cerca nel catalogo dell'archivio (funziona anche a disco scollegato).
+#[tauri::command]
+async fn catalog_search(query: String, app: AppHandle) -> CatalogInfo {
+    tauri::async_runtime::spawn_blocking(move || {
+        let list = hist::catalog(&app);
+        let ds = drives::list();
+        let dir = hist::catalog_dir(&app).unwrap_or_default();
+        let mut disks: Vec<String> = list.iter().map(|e| e.disk_label.clone()).collect();
+        disks.sort();
+        disks.dedup();
+        let hits = if query.trim().is_empty() { vec![] } else { spazio_core::archive::search(&list, &query, 60) }
+            .into_iter()
+            .map(|e| CatalogHit {
+                connected: ds.iter().find(|d| d.serial != 0 && d.serial == e.disk_serial).map(|d| d.path.clone()).unwrap_or_default(),
+                thumb_data: spazio_core::archive::thumb_data(&dir, &e.thumb),
+                entry: e.clone(),
+            })
+            .collect();
+        CatalogInfo { count: list.len() as u64, bytes: list.iter().map(|e| e.size).sum(), disks, hits }
+    })
+    .await
+    .unwrap_or(CatalogInfo { count: 0, bytes: 0, disks: vec![], hits: vec![] })
+}
+
+/// Mostra in Esplora file un file archiviato (se il disco è collegato).
+#[tauri::command]
+fn catalog_open(drive: String, dest: String) -> Result<(), String> {
+    let p = PathBuf::from(format!("{}{}", drive.trim_end_matches('\\'), dest));
+    if !p.exists() {
+        return Err("Non trovo il file sul disco: forse è stato spostato.".into());
+    }
+    std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Salute dei dischi fisici (usura, temperatura, errori) letta da Windows.
 #[tauri::command]
 async fn disk_health() -> Vec<spazio_core::health::DiskHealth> {
@@ -1142,6 +1289,10 @@ pub fn run() {
             compress_folder,
             compressed_folders,
             freed_total,
+            archive_candidates,
+            archive_run,
+            catalog_search,
+            catalog_open,
             folder_dupes,
             trash_dup_copy,
             take_start_path,
