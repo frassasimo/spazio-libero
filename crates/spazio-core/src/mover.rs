@@ -49,7 +49,7 @@ pub fn unique_target(dir: &Path, name: &str) -> PathBuf {
         .unwrap()
 }
 
-fn copy_tree(src: &Path, dst: &Path, on_bytes: &mut dyn FnMut(u64)) -> io::Result<()> {
+pub(crate) fn copy_tree(src: &Path, dst: &Path, on_bytes: &mut dyn FnMut(u64)) -> io::Result<()> {
     let md = fs::symlink_metadata(src)?;
     if md.file_type().is_symlink() {
         return Ok(()); // i collegamenti non si copiano
@@ -79,6 +79,18 @@ pub fn check(src: &Path, dest_dir: &Path, env: &Env) -> Result<(), String> {
     }
     if fs::symlink_metadata(src).is_err() {
         return Err("Non esiste più".into());
+    }
+    // Copiare un file solo nel cloud lo farebbe riscaricare da OneDrive.
+    if crate::cloud::path_is_cloud_only(src) {
+        return Err("È solo su OneDrive: non occupa spazio su questo disco".into());
+    }
+    if src.is_dir() {
+        let n = crate::cloud::count_cloud_files(src);
+        if n > 0 {
+            return Err(format!(
+                "Contiene {n} file che sono solo su OneDrive: spostandola verrebbero riscaricati. Sposta i singoli file che occupano spazio."
+            ));
+        }
     }
     if !dest_dir.is_dir() {
         return Err("La cartella di destinazione non esiste".into());

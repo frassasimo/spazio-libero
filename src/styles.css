@@ -61,9 +61,9 @@ button.btn:active { transform: scale(.97); }
 button.btn:disabled { opacity: .5; cursor: default; }
 button.primary { background: linear-gradient(135deg, var(--sky2), #6366f1); border: none; color: #fff; font-weight: 600; }
 button.danger { background: linear-gradient(135deg, #ef4444, #db2777); border: none; color: #fff; font-weight: 600; }
-input[type=text] { font: inherit; background: var(--bg2); border: 1px solid var(--line); color: var(--text);
+input[type=text], input[type=search], input[type=number] { font: inherit; background: var(--bg2); border: 1px solid var(--line); color: var(--text);
   border-radius: 10px; padding: 8px 12px; outline: none; }
-input[type=text]:focus { border-color: var(--sky2); }
+input[type=text]:focus, input[type=search]:focus, input[type=number]:focus { border-color: var(--sky2); }
 input[type=checkbox] { accent-color: var(--sky2); width: 16px; height: 16px; }
 
 /* Dischi */
@@ -117,7 +117,9 @@ input[type=checkbox] { accent-color: var(--sky2); width: 16px; height: 16px; }
 .tile:hover { transform: translateY(-3px); background: var(--card-hi); }
 .tile.dir { cursor: pointer; }
 .tile.sel { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
-.tile .ic { width: 58px; height: 58px; margin: 0 auto 10px; border-radius: 16px; display: grid; place-items: center; font-size: 30px; }
+.tile .ic { position: relative; width: 58px; height: 58px; margin: 0 auto 10px; border-radius: 16px; display: grid; place-items: center; font-size: 30px; }
+.tile .ic .cloud { position: absolute; right: -8px; bottom: -6px; font-size: 18px; filter: drop-shadow(0 1px 2px #0008); }
+.tile .cloudtxt { color: var(--sky); }
 .tile .nm { font-size: 12.5px; word-break: break-word; height: 2.6em; overflow: hidden; line-height: 1.3em; }
 .tile .sz { font-weight: 700; margin-top: 6px; font-size: 15px; }
 .tile .pc { font-size: 11px; color: var(--muted); margin-top: 2px; }
@@ -135,6 +137,8 @@ input[type=checkbox] { accent-color: var(--sky2); width: 16px; height: 16px; }
 .row .main { flex: 1; min-width: 0; }
 .row .main .t { font-weight: 600; overflow-wrap: anywhere; }
 .row .num { text-align: right; white-space: nowrap; font-weight: 650; }
+.row .btns { display: flex; gap: 8px; flex-shrink: 0; align-items: center; }
+.row .btns:empty { display: none; }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
 .dot.safe { background: var(--green); box-shadow: 0 0 8px var(--green); }
 .dot.caution { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
@@ -216,3 +220,88 @@ aside button:disabled { opacity: 1; }
 @keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
 @keyframes glow { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 main { padding-bottom: 110px; }
+/* Mangia-spazio di Windows */
+.hog .hogdot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; box-shadow: 0 0 10px currentColor; }
+.hog .hogact { flex-shrink: 0; max-width: 300px; text-align: right; }
+.hog .hogask { font-size: 13px; display: grid; gap: 6px; }
+#hogs { margin-top: 8px; }
+/* Piano "Mi servono N GB" */
+.plan-hero { display: grid; grid-template-columns: 1.3fr 1fr; gap: 28px; align-items: center; }
+.plan-input { display: flex; align-items: center; gap: 10px; margin: 8px 0 12px; font-size: 18px; }
+.plan-input input { width: 110px; font-size: 30px; font-weight: 700; padding: 6px 12px; text-align: right; }
+.plan-presets { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { background: #0b1020; color: var(--text); border: 1px solid #2a3a66; border-radius: 99px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px; transition: border-color .15s, transform .15s; }
+.chip:hover { border-color: var(--sky); transform: translateY(-1px); }
+.plan-bar { margin-top: 10px; height: 14px; }
+.plan-bar.done > div { background: linear-gradient(90deg, #4ade80, #7dd3fc); }
+.plan-msg { margin: 14px 0 8px; font-size: 15px; }
+.plan-step.on { box-shadow: inset 3px 0 0 var(--sky); }
+.plan-step.off { opacity: .55; }
+.plan-step .num { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.plan-n { width: 18px; text-align: center; color: var(--muted); }
+.btn.big { font-size: 17px; padding: 12px 22px; }
+.plan-confirm ol { margin: 8px 0 12px 20px; padding: 0; }
+.plan-run { min-width: 460px; max-width: 560px; text-align: left; }
+.plan-run .bignum { text-align: center; }
+.plan-result { margin: 14px 0; font-size: 15px; }
+/* Storico e previsione */
+.fc { margin-top: 10px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.fc.warn b { color: var(--amber, #fbbf24); }
+.btn.grew { margin-top: 8px; font-size: 13px; padding: 5px 12px; }
+.growth { font-size: 13px; }
+.growth.up { color: #fbbf24; }
+.growth.down { color: #4ade80; }
+.grewbox { margin: 4px 0 14px; background: #121a33; border: 1px solid #22305a; border-radius: 12px; padding: 10px 14px; }
+.grewbox summary { cursor: pointer; font-weight: 600; }
+.grewlist { display: grid; gap: 4px; margin-top: 8px; }
+.grewlist a { display: flex; justify-content: space-between; gap: 16px; color: var(--text); text-decoration: none; padding: 4px 8px; border-radius: 8px; }
+.grewlist a:hover { background: #1b2647; }
+.grewlist b { color: #fbbf24; white-space: nowrap; }
+.ours { font-size: 12px; font-weight: 500; color: var(--sky); background: #7dd3fc1a; border: 1px solid #7dd3fc44; border-radius: 99px; padding: 1px 8px; margin-left: 6px; }
+.mini.rights { font-size: 10px; opacity: .6; margin-top: 2px; }
+body.collapsed .mini.rights { display: none; }
+/* Cerca */
+.presets { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 14px; }
+.chip.on { border-color: var(--sky); background: #7dd3fc1a; }
+.inlink { color: var(--muted); text-decoration: none; }
+.inlink:hover { color: var(--sky); text-decoration: underline; }
+.navbar input[type=search] { min-width: 200px; }
+
+/* ---------- Modalità semplice e benvenuto (idea 14) ---------- */
+#more { display: none; }
+body.simple #more { display: flex; }
+body.simple:not(.showall) aside button[data-tab]:not([data-tab=panoramica]):not([data-tab=piano]):not([data-tab=cestino]):not([data-tab=impostazioni]) { display: none; }
+.freedbox { margin-left: auto; padding: 14px 20px; border-radius: 16px; background: #4ade8014; border: 1px solid #4ade8040; min-width: 200px; }
+.freedbox .bignum { color: #4ade80; font-size: 34px; }
+.welcome { width: min(620px, 92vw); text-align: left; }
+.welcome .steps { display: flex; gap: 6px; margin-bottom: 16px; }
+.welcome .steps i { flex: 1; height: 4px; border-radius: 99px; background: var(--line); }
+.welcome .steps i.on { background: linear-gradient(90deg, #7dd3fc, #a78bfa); }
+.welcome h3 { margin: 0 0 6px; font-size: 22px; }
+.choices { display: grid; gap: 10px; margin: 14px 0; }
+.choice { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); cursor: pointer; text-align: left; color: inherit; font: inherit; }
+.choice:hover { background: var(--card-hi); }
+.choice.on { border-color: #7dd3fc; box-shadow: 0 0 0 1px #7dd3fc inset; }
+.choice .big { font-size: 24px; }
+.choice b { display: block; }
+.wdrive { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.wdrive:last-child { border-bottom: none; }
+
+/* ---------- Salute dei dischi (idea 15) ---------- */
+.health { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+.health.ok { color: #86efac; }
+.health.warn { color: var(--amber); }
+.health.bad { color: #f87171; font-weight: 650; }
+.hnote { font-size: 12px; font-weight: 400; margin-top: 2px; opacity: .9; }
+.hwarn { display: block; color: var(--amber); font-size: 12px; margin-top: 2px; }
+
+/* ---------- Bit impara (idea 19) ---------- */
+.bot-acts { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; margin-top: 6px; }
+.bot-acts .bot-act { margin-top: 0; }
+.bot-later { white-space: nowrap; background: none; border: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; padding: 2px 4px; text-decoration: underline; }
+.bot-later:hover { color: var(--text); }
+
+/* ---------- Cosa sta cambiando adesso (idea 20) ---------- */
+#activity { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; gap: 10px; align-items: center;
+  max-width: min(820px, 90vw); padding: 10px 14px; border-radius: 14px; background: #1c2547; border: 1px solid #fbbf2466; box-shadow: 0 10px 30px #0008; font-size: 13.5px; }
+#activity .bot-x { position: static; }

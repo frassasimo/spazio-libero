@@ -3,7 +3,9 @@
 Programma per Windows che mostra cosa occupa spazio sui dischi (anche USB ed esterni),
 pulisce le cache in sicurezza e suggerisce cosa eliminare.
 
-Stato: **versione 0.1, funzioni principali**. La grafica è provvisoria.
+© 2026 Simone (frassasimo). **Tutti i diritti riservati.** Il programma è gratuito per uso
+personale; il codice è visibile solo per consultazione e non si può copiare né riutilizzare
+(vedi [LICENSE](LICENSE)).
 
 ## Funzioni
 - **Dischi**: elenco unità con spazio libero; analisi di un disco o di una cartella;
@@ -28,8 +30,9 @@ Stato: **versione 0.1, funzioni principali**. La grafica è provvisoria.
 - `src`, `index.html` — interfaccia (TypeScript).
 
 ## Ottenere il programma
-GitHub Actions costruisce l'installer a ogni modifica: scheda **Actions** → ultima
-esecuzione → **SpazioLibero-Windows**.
+Scarica l'ultima versione dalla pagina **Releases** (file `…_x64-setup.exe`). L'app si
+aggiorna da sola: controlla l'impronta SHA-256 pubblicata con ogni installer prima di
+installarlo.
 
 ## Sviluppo
 Servono Node 22, Rust stabile e (su Windows) Visual Studio Build Tools.

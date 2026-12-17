@@ -91,14 +91,16 @@ pub fn basic(tree: &Node, root: &Path, env: &Env, o: &Options) -> Vec<Suggestion
     let mut downloads = Vec::new();
 
     for_each_file(tree, root, &mut |p, n| {
-        if protection_reason(p, env).is_some() {
+        // I file solo nel cloud non occupano spazio qui: eliminarli non libera nulla
+        // e li toglierebbe anche da OneDrive.
+        if n.cloud_bytes > 0 || protection_reason(p, env).is_some() {
             return;
         }
         let age_days = if n.modified > 0 { o.now.saturating_sub(n.modified) / DAY } else { 0 };
         let mk = |kind, reason: String| Suggestion {
             kind,
             path: p.to_string_lossy().into_owned(),
-            size: n.size,
+            size: n.on_disk,
             modified: n.modified,
             category: category_of(&n.name, false),
             reason,
@@ -110,9 +112,9 @@ pub fn basic(tree: &Node, root: &Path, env: &Env, o: &Options) -> Vec<Suggestion
                 Kind::OldDownload,
                 format!("Installer o archivio in Download da {age_days} giorni: di solito non serve più"),
             ));
-        } else if n.size >= o.large_min {
-            large.push(mk(Kind::LargeFile, format!("File molto grande ({})", human(n.size))));
-        } else if n.size >= o.old_min_size && age_days >= o.old_days {
+        } else if n.on_disk >= o.large_min {
+            large.push(mk(Kind::LargeFile, format!("File molto grande ({})", human(n.on_disk))));
+        } else if n.on_disk >= o.old_min_size && age_days >= o.old_days {
             old.push(mk(
                 Kind::OldFile,
                 format!("Non modificato da {} anni", age_days / 365),
@@ -151,7 +153,8 @@ fn hash_file(p: &Path, max_bytes: Option<u64>) -> Option<[u8; 32]> {
 pub fn duplicates(tree: &Node, root: &Path, env: &Env, o: &Options) -> Vec<Suggestion> {
     let mut by_size: HashMap<u64, Vec<(PathBuf, u64, Box<str>)>> = HashMap::new();
     for_each_file(tree, root, &mut |p, n| {
-        if n.size >= o.duplicate_min && protection_reason(p, env).is_none() {
+        // Mai aprire i file solo nel cloud: Windows li riscaricherebbe.
+        if n.cloud_bytes == 0 && n.size >= o.duplicate_min && protection_reason(p, env).is_none() {
             by_size.entry(n.size).or_default().push((p.to_path_buf(), n.modified, n.name.clone()));
         }
     });
@@ -228,6 +231,22 @@ mod tests {
         let d = duplicates(&tree, t.path(), &Env::default(), &o);
         assert_eq!(d.len(), 1);
         assert!(!d[0].path.ends_with("diverso.bin"));
+    }
+
+    #[test]
+    fn skips_cloud_only_files() {
+        let t = tempfile::tempdir().unwrap();
+        let a = vec![1u8; 200_000];
+        fs::create_dir_all(t.path().join("OneDrive")).unwrap();
+        fs::write(t.path().join("orig.bin"), &a).unwrap();
+        fs::write(t.path().join("OneDrive/copia.bin"), &a).unwrap();
+        let mut tree = scan(t.path(), &Progress::default());
+        crate::scan::mark_cloud(&mut tree, t.path(), &t.path().join("OneDrive/copia.bin"));
+        let o = Options { duplicate_min: 1, large_min: 10, ..Default::default() };
+        assert!(duplicates(&tree, t.path(), &Env::default(), &o).is_empty());
+        let b = basic(&tree, t.path(), &Env::default(), &o);
+        assert_eq!(b.len(), 1);
+        assert!(b[0].path.ends_with("orig.bin"));
     }
 
     #[test]

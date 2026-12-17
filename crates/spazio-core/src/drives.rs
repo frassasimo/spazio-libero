@@ -14,6 +14,8 @@ pub struct Drive {
     pub file_system: String,
     /// Tipo di memoria: "ssd", "hdd", "usb", "sd" o "unknown".
     pub media: &'static str,
+    /// Numero di serie del volume: riconosce un disco esterno anche con un'altra lettera.
+    pub serial: u32,
 }
 
 #[cfg(windows)]
@@ -50,12 +52,13 @@ pub fn list() -> Vec<Drive> {
         }
         let mut label = [0u16; 261];
         let mut fs = [0u16; 261];
+        let mut serial = 0u32;
         unsafe {
             GetVolumeInformationW(
                 wide.as_ptr(),
                 label.as_mut_ptr(),
                 label.len() as u32,
-                std::ptr::null_mut(),
+                &mut serial,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 fs.as_mut_ptr(),
@@ -64,7 +67,7 @@ pub fn list() -> Vec<Drive> {
         };
         let s = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
         let media = media_type(letter);
-        out.push(Drive { path, label: s(&label), total, free, kind, file_system: s(&fs), media });
+        out.push(Drive { path, label: s(&label), total, free, kind, file_system: s(&fs), media, serial });
     }
     out
 }
@@ -127,6 +130,7 @@ pub fn list() -> Vec<Drive> {
         kind: "fixed",
         file_system: String::new(),
         media: "unknown",
+        serial: 0,
     }]
 }
 

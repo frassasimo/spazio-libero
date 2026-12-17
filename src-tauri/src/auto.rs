@@ -21,6 +21,15 @@ pub struct Settings {
     pub warn_percent: u8,
     pub last_run: u64,
     pub last_freed: u64,
+    /// Chiudendo la finestra resta l'icona vicino all'orologio.
+    pub tray_on_close: bool,
+    /// Il primo avviso "sono ancora qui" è già stato mostrato.
+    pub tray_hint_shown: bool,
+    /// Voce «Analizza con SpazioLibero» nel tasto destro di Esplora file.
+    pub explorer_menu: bool,
+    /// Bit manda un riassunto una volta a settimana.
+    pub weekly_summary: bool,
+    pub last_summary: u64,
 }
 
 impl Default for Settings {
@@ -32,6 +41,11 @@ impl Default for Settings {
             warn_percent: 90,
             last_run: 0,
             last_freed: 0,
+            tray_on_close: true,
+            tray_hint_shown: false,
+            explorer_menu: true,
+            weekly_summary: true,
+            last_summary: 0,
         }
     }
 }
@@ -49,7 +63,7 @@ pub fn load(app: &AppHandle) -> Settings {
         .unwrap_or_default()
 }
 
-fn save(app: &AppHandle, s: &Settings) -> Result<(), String> {
+pub(crate) fn save(app: &AppHandle, s: &Settings) -> Result<(), String> {
     let p = path(app).ok_or("Cartella impostazioni non disponibile")?;
     std::fs::write(p, serde_json::to_string_pretty(s).unwrap()).map_err(|e| e.to_string())
 }
@@ -74,7 +88,7 @@ fn full_drives(percent: u8) -> Vec<(String, f64, u64)> {
         .collect()
 }
 
-fn notify(app: &AppHandle, title: &str, body: &str) {
+pub(crate) fn notify(app: &AppHandle, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
     let _ = app.notification().builder().title(title).body(body).show();
 }
@@ -88,7 +102,9 @@ pub fn run_now(app: &AppHandle, notify_always: bool) -> u64 {
     let mut s = load(app);
     let env = Env::from_system();
     let freed: u64 = if s.auto_clean || notify_always {
-        auto_targets(&env).iter().map(|t| cleaner::clean(t).freed).sum()
+        auto_targets(&env).iter().map(|t| cleaner::clean(t).freed).sum::<u64>()
+            // giochi compressi che un aggiornamento ha "scompresso"
+            + crate::hist::recompress(app)
     } else {
         0
     };
@@ -98,20 +114,47 @@ pub fn run_now(app: &AppHandle, notify_always: bool) -> u64 {
         .unwrap_or(0);
     s.last_freed = freed;
     let _ = save(app, &s);
+    crate::hist::freed_add(app, freed);
 
     if freed > 0 || notify_always {
         notify(app, "SpazioLibero", &format!("Pulizia automatica fatta: liberati {}.", human(freed)));
     }
-    if s.warn_enabled {
-        for (name, p, free) in full_drives(s.warn_percent) {
+    check_drives(app, &s);
+    freed
+}
+
+/// Avvisi: disco oltre la soglia, oppure che si sta riempiendo in fretta (previsione).
+fn check_drives(app: &AppHandle, s: &Settings) {
+    crate::hist::purge_expired(app);
+    crate::hist::record_samples(app);
+    weekly_note(app);
+    if !s.warn_enabled {
+        return;
+    }
+    let full = full_drives(s.warn_percent);
+    for (name, p, free) in &full {
+        notify(
+            app,
+            &format!("Disco {name} quasi pieno"),
+            &format!("È pieno al {p:.0}%: restano {} liberi. Apri SpazioLibero per fare spazio.", human(*free)),
+        );
+    }
+    for f in crate::hist::due_notices(app) {
+        let name = f.drive.trim_end_matches('\\').to_string();
+        if full.iter().any(|(n, _, _)| *n == name) {
+            continue; // già avvisato sopra
+        }
+        if let Some(days) = f.days_left {
             notify(
                 app,
-                &format!("Disco {name} quasi pieno"),
-                &format!("È pieno al {p:.0}%: restano {} liberi. Apri SpazioLibero per fare spazio.", human(free)),
+                &format!("Disco {name}: pieno {}", crate::hist::when(days)),
+                &format!(
+                    "Negli ultimi giorni si riempie di circa {} al giorno. È una stima: apri SpazioLibero per vedere cosa cresce.",
+                    human(f.per_day as u64)
+                ),
             );
         }
     }
-    freed
 }
 
 #[cfg(windows)]
@@ -142,6 +185,27 @@ fn schedule(_s: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+/// Riassunto settimanale di Bit come notifica (al massimo una volta ogni 7 giorni).
+fn weekly_note(app: &AppHandle) {
+    let mut s = load(app);
+    let now = crate::hist::now();
+    if !s.weekly_summary || now.saturating_sub(s.last_summary) < 7 * 86_400 {
+        return;
+    }
+    let lines = crate::hist::weekly(app);
+    if lines.is_empty() {
+        return;
+    }
+    let mut text = lines.join(". ");
+    text.push('.');
+    if let Some(first) = text.get(..1) {
+        text = first.to_uppercase() + &text[1..];
+    }
+    notify(app, "🤖 Bit: la tua settimana", &text);
+    s.last_summary = now;
+    let _ = save(app, &s);
+}
+
 /// Avvio pianificato (--auto): pulisce solo se è passato abbastanza tempo.
 pub fn scheduled_run(app: &AppHandle) {
     let s = load(app);
@@ -157,14 +221,8 @@ pub fn scheduled_run(app: &AppHandle) {
     let due = s.auto_clean && now.saturating_sub(s.last_run) + 3600 >= days * 86_400;
     if due {
         run_now(app, false);
-    } else if s.warn_enabled {
-        for (name, p, free) in full_drives(s.warn_percent) {
-            notify(
-                app,
-                &format!("Disco {name} quasi pieno"),
-                &format!("È pieno al {p:.0}%: restano {} liberi. Apri SpazioLibero per fare spazio.", human(free)),
-            );
-        }
+    } else {
+        check_drives(app, &s);
     }
 }
 
@@ -179,9 +237,13 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, Stri
     let old = load(&app);
     s.last_run = old.last_run;
     s.last_freed = old.last_freed;
+    s.tray_hint_shown = old.tray_hint_shown;
+    s.last_summary = old.last_summary;
     s.warn_percent = s.warn_percent.clamp(50, 99);
     schedule(&s)?;
     save(&app, &s)?;
+    crate::apply_explorer_menu(s.explorer_menu);
+    crate::tray::refresh(&app);
     Ok(s)
 }
 

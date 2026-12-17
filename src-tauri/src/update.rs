@@ -29,6 +29,19 @@ pub struct UpdateInfo {
     pub notes: String,
     pub url: Option<String>,
     pub size: u64,
+    /// Indirizzo dell'impronta SHA-256 pubblicata insieme all'installer.
+    pub checksum_url: Option<String>,
+}
+
+/// Legge un file ".sha256": la prima parola è l'impronta in esadecimale.
+pub fn parse_checksum(text: &str) -> Option<String> {
+    let h = text.split_whitespace().next()?.trim_start_matches('\u{feff}').to_ascii_lowercase();
+    (h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())).then_some(h)
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn parse(v: &str) -> Vec<u64> {
@@ -72,14 +85,17 @@ pub async fn check_update() -> Result<UpdateInfo, String> {
         notes: rel.body.unwrap_or_default(),
         url: setup.map(|a| a.browser_download_url.clone()),
         size: setup.map(|a| a.size).unwrap_or(0),
+        checksum_url: setup
+            .and_then(|s| rel.assets.iter().find(|a| a.name == format!("{}.sha256", s.name)))
+            .map(|a| a.browser_download_url.clone()),
     })
 }
 
 /// Scarica l'installer dalla pagina delle versioni di GitHub e lo avvia.
 #[tauri::command]
-pub async fn install_update(url: String, app: tauri::AppHandle) -> Result<(), String> {
+pub async fn install_update(url: String, checksum_url: Option<String>, app: tauri::AppHandle) -> Result<(), String> {
     let prefix = format!("https://github.com/{REPO}/releases/download/");
-    if !url.starts_with(&prefix) {
+    if !url.starts_with(&prefix) || checksum_url.as_ref().is_some_and(|c| !c.starts_with(&prefix)) {
         return Err("Indirizzo di aggiornamento non valido".into());
     }
     let resp = agent().get(&url).call().map_err(|e| format!("Download non riuscito: {e}"))?;
@@ -90,6 +106,15 @@ pub async fn install_update(url: String, app: tauri::AppHandle) -> Result<(), St
         .map_err(|e| format!("Download interrotto: {e}"))?;
     if bytes.len() < 1024 || &bytes[..2] != b"MZ" {
         return Err("Il file scaricato non è un installer valido".into());
+    }
+    // Dalla 0.8 ogni versione pubblica anche l'impronta dell'installer:
+    // se c'è, il file scaricato deve corrispondere esattamente.
+    if let Some(c) = checksum_url {
+        let text = agent().get(&c).call().map_err(|e| format!("Controllo non riuscito: {e}"))?.into_string().map_err(|e| e.to_string())?;
+        let expected = parse_checksum(&text).ok_or("Impronta dell'aggiornamento non valida")?;
+        if sha256_hex(&bytes) != expected {
+            return Err("Il file scaricato non corrisponde a quello pubblicato: aggiornamento annullato. Riprova più tardi.".into());
+        }
     }
     let path = std::env::temp_dir().join("SpazioLibero-aggiornamento-setup.exe");
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
@@ -104,7 +129,16 @@ pub async fn install_update(url: String, app: tauri::AppHandle) -> Result<(), St
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{is_newer, parse_checksum, sha256_hex};
+
+    #[test]
+    fn checksums() {
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let line = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  SpazioLibero_0.8.0_x64-setup.exe\r\n";
+        assert_eq!(parse_checksum(line).as_deref(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assert_eq!(parse_checksum("ciao"), None);
+    }
+
     #[test]
     fn versions() {
         assert!(is_newer("0.3.0", "0.2.0"));

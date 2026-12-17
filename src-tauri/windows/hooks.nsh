@@ -10,4 +10,8 @@
 !macro NSIS_HOOK_PREUNINSTALL
   nsExec::Exec 'schtasks /Delete /TN "SpazioLibero Pulizia automatica" /F'
   Pop $0
+  ; e la voce «Analizza con SpazioLibero» del tasto destro
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\SpazioLibero"
+  DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\SpazioLibero"
+  DeleteRegKey HKCU "Software\Classes\Drive\shell\SpazioLibero"
 !macroend

@@ -199,6 +199,72 @@ pub fn known_targets(env: &Env) -> Vec<CacheTarget> {
             close_app: Some("Firefox"),
             locations: ff_locs,
         });
+        // App di chat, musica e lavoro (Chromium/Electron: solo le cartelle di cache).
+        let teams = l.join("Packages\\MSTeams_8wekyb3d8bbwe\\LocalCache\\Microsoft\\MSTeams\\EBWebView");
+        let mut teams_locs = chromium_caches(&teams);
+        if let Some(r) = &env.appdata {
+            for sub in ["Cache", "Code Cache", "GPUCache", "Service Worker\\CacheStorage"] {
+                teams_locs.push(whole(r.join("Microsoft\\Teams").join(sub))); // Teams classico
+            }
+        }
+        t.push(CacheTarget {
+            id: "teams",
+            name: "Cache di Microsoft Teams",
+            description: "Immagini e pagine salvate da Teams. Chat, file e accesso restano.",
+            safety: Safety::Safe,
+            needs_admin: false,
+            close_app: Some("Teams"),
+            locations: teams_locs,
+        });
+        if let Some(r) = &env.appdata {
+            t.push(CacheTarget {
+                id: "discord",
+                name: "Cache di Discord",
+                description: "Immagini, video e pagine già viste. Messaggi e accesso restano.",
+                safety: Safety::Safe,
+                needs_admin: false,
+                close_app: Some("Discord"),
+                locations: ["Cache", "Code Cache", "GPUCache"].iter().map(|s| whole(r.join("discord").join(s))).collect(),
+            });
+            t.push(CacheTarget {
+                id: "adobe_media",
+                name: "Cache multimediale di Adobe",
+                description: "Anteprime e audio preparati da Premiere Pro e After Effects. Si ricreano quando riapri i progetti.",
+                safety: Safety::Caution,
+                needs_admin: false,
+                close_app: Some("Premiere Pro e After Effects"),
+                locations: vec![
+                    whole(r.join("Adobe\\Common\\Media Cache Files")),
+                    whole(r.join("Adobe\\Common\\Media Cache")),
+                ],
+            });
+        }
+        t.push(CacheTarget {
+            id: "spotify",
+            name: "Cache di Spotify",
+            description: "Brani già ascoltati, salvati per non riscaricarli. Le playlist scaricate per l'ascolto offline potrebbero doversi riscaricare.",
+            safety: Safety::Caution,
+            needs_admin: false,
+            close_app: Some("Spotify"),
+            locations: vec![
+                whole(l.join("Spotify\\Data")),
+                whole(l.join("Packages\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0\\LocalCache\\Spotify\\Data")),
+            ],
+        });
+        let mut steam_locs = vec![whole(l.join("Steam\\htmlcache"))];
+        if let Some(steam) = steam_path() {
+            steam_locs.push(whole(steam.join("steamapps\\shadercache")));
+            steam_locs.push(whole(steam.join("appcache\\httpcache")));
+        }
+        t.push(CacheTarget {
+            id: "steam",
+            name: "Cache di Steam",
+            description: "Pagine del negozio e dati grafici dei giochi (shader). I giochi restano; il primo avvio può essere un po' più lento.",
+            safety: Safety::Caution,
+            needs_admin: false,
+            close_app: Some("Steam"),
+            locations: steam_locs,
+        });
         t.push(CacheTarget {
             id: "directx_shader",
             name: "Cache shader DirectX",
@@ -221,6 +287,41 @@ pub fn known_targets(env: &Env) -> Vec<CacheTarget> {
     t
 }
 
+/// Cartella di Steam, dal registro.
+pub fn steam_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let k = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey("Software\\Valve\\Steam").ok()?;
+        let p: String = k.get_value("SteamPath").ok()?;
+        Some(PathBuf::from(p.replace('/', "\\")))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Nomi dei programmi da controllare per la voce `close_app`.
+pub fn processes_for(close_app: &str) -> &'static [&'static str] {
+    match close_app {
+        "Chrome" => &["chrome.exe"],
+        "Edge" => &["msedge.exe"],
+        "Brave" => &["brave.exe"],
+        "Firefox" => &["firefox.exe"],
+        "Teams" => &["ms-teams.exe", "teams.exe"],
+        "Discord" => &["discord.exe"],
+        "Spotify" => &["spotify.exe"],
+        "Steam" => &["steam.exe", "steamwebhelper.exe"],
+        "Premiere Pro e After Effects" => &["adobe premiere pro.exe", "afterfx.exe", "adobe media encoder.exe"],
+        _ => &[],
+    }
+}
+
+/// true se il programma da chiudere per questa voce è aperto.
+pub fn app_is_open(target: &CacheTarget, running: &std::collections::HashSet<String>) -> bool {
+    target.close_app.map(|a| processes_for(a).iter().any(|p| running.contains(*p))).unwrap_or(false)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CacheReport {
     pub id: &'static str,
@@ -232,6 +333,8 @@ pub struct CacheReport {
     pub size: u64,
     pub files: u64,
     pub found: bool,
+    /// Il programma da chiudere è aperto in questo momento.
+    pub running: bool,
 }
 
 fn matches(name: &str, pattern: Option<(&str, &str)>) -> bool {
@@ -313,16 +416,25 @@ pub fn measure(target: &CacheTarget) -> CacheReport {
         size,
         files,
         found,
+        running: false,
     }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CleanResult {
     pub id: String,
+    /// Spazio liberato subito (eliminato per sempre).
     pub freed: u64,
     pub deleted_files: u64,
     /// File saltati perché in uso o senza permessi.
     pub skipped_files: u64,
+    /// Spazio messo nel Cestino: si recupera per 7 giorni, si libera quando esce dal Cestino.
+    pub in_bin: u64,
+    /// Elementi messi nel Cestino (per il registro "Annulla per 7 giorni").
+    #[serde(skip)]
+    pub trashed: Vec<(PathBuf, u64)>,
+    /// Non pulita perché questo programma è aperto.
+    pub blocked: Option<String>,
 }
 
 /// Una cartella di cache deve essere abbastanza "profonda" da non poter mai
@@ -333,9 +445,17 @@ fn location_is_sane(loc: &Location) -> bool {
     loc.dir.is_absolute() && depth >= 2
 }
 
-/// Elimina in modo definitivo il contenuto delle cartelle di cache.
-/// Lavora solo dentro le cartelle dell'elenco: nient'altro può essere toccato.
+/// Pulisce il contenuto delle cartelle di cache.
+/// Le voci verdi si eliminano subito (si ricreano da sole); le gialle vanno nel
+/// Cestino, così per 7 giorni si possono rimettere a posto.
 pub fn clean(target: &CacheTarget) -> CleanResult {
+    clean_with(target, target.safety == Safety::Caution)
+}
+
+/// Come `clean`, scegliendo se usare il Cestino. Se un elemento non si può
+/// mettere nel Cestino (alcune cartelle di sistema), si elimina come prima.
+/// Lavora solo dentro le cartelle dell'elenco: nient'altro può essere toccato.
+pub fn clean_with(target: &CacheTarget, use_bin: bool) -> CleanResult {
     let mut r = CleanResult { id: target.id.to_string(), ..Default::default() };
     for loc in &target.locations {
         if !location_is_sane(loc) {
@@ -344,6 +464,14 @@ pub fn clean(target: &CacheTarget) -> CleanResult {
         for (p, is_dir) in entries(loc) {
             if !is_under(&p, &loc.dir) {
                 continue;
+            }
+            if use_bin {
+                let size = if is_dir { dir_size(&p).0 } else { fs::metadata(&p).map(|m| m.len()).unwrap_or(0) };
+                if trash::delete(&p).is_ok() {
+                    r.in_bin += size;
+                    r.trashed.push((p, size));
+                    continue;
+                }
             }
             if is_dir {
                 remove_tree(&p, &mut r);
