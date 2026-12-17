@@ -1,0 +1,114 @@
+//! Storico salvato su disco (storico.json, accanto a impostazioni.json):
+//! spazio libero dei dischi nel tempo e riassunti delle analisi.
+
+use spazio_core::history::{self, Forecast, History, Sample, Snapshot};
+use spazio_core::{drives, scan};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager};
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+/// Cartelle da 100 MB in su, fino a 5 livelli: pochi KB per analisi.
+const SNAP_MIN: u64 = 100_000_000;
+const SNAP_DEPTH: usize = 5;
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn path(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_config_dir().ok()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("storico.json"))
+}
+
+fn load(app: &AppHandle) -> History {
+    path(app)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save(app: &AppHandle, h: &History) {
+    if let Some(p) = path(app) {
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, serde_json::to_string(h).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+}
+
+/// Modifica lo storico in modo sicuro (una scrittura alla volta).
+fn update<T>(app: &AppHandle, f: impl FnOnce(&mut History) -> T) -> T {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = load(app);
+    let out = f(&mut h);
+    save(app, &h);
+    out
+}
+
+/// Annota lo spazio libero di ogni disco interno ed esterno.
+pub fn record_samples(app: &AppHandle) {
+    let t = now();
+    let list = drives::list();
+    update(app, |h| {
+        for d in list.iter().filter(|d| (d.kind == "fixed" || d.kind == "removable") && d.total > 0) {
+            h.add_sample(Sample { t, drive: d.path.clone(), free: d.free, total: d.total });
+        }
+    });
+}
+
+/// Dopo un'analisi: salva il riassunto e restituisce quello con cui confrontare.
+pub fn after_scan(app: &AppHandle, root: &Path, tree: &scan::Node) -> Option<Snapshot> {
+    let t = now();
+    let snap = history::snapshot_of(tree, t, SNAP_MIN, SNAP_DEPTH);
+    let root_s = root.to_string_lossy().into_owned();
+    update(app, |h| {
+        let base = h.baseline(&root_s, t).cloned();
+        h.add_snapshot(&root_s, snap);
+        base
+    })
+}
+
+/// Previsioni per i dischi collegati (annota prima lo spazio di adesso).
+pub fn forecasts(app: &AppHandle) -> Vec<Forecast> {
+    record_samples(app);
+    let h = {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        load(app)
+    };
+    let t = now();
+    drives::list().iter().filter_map(|d| history::forecast(&h.samples, &d.path, t)).collect()
+}
+
+/// Dischi da avvisare ("pieno tra meno di 2 settimane"), al massimo una volta a settimana.
+pub fn due_notices(app: &AppHandle) -> Vec<Forecast> {
+    let list: Vec<Forecast> = forecasts(app).into_iter().filter(|f| f.days_left.map(|d| d <= 14.0).unwrap_or(false)).collect();
+    let t = now();
+    update(app, |h| {
+        list.into_iter()
+            .filter(|f| {
+                let k = f.drive.to_lowercase();
+                let last = h.forecast_notice.get(&k).copied().unwrap_or(0);
+                let due = t.saturating_sub(last) >= 7 * 86_400;
+                if due {
+                    h.forecast_notice.insert(k, t);
+                }
+                due
+            })
+            .collect()
+    })
+}
+
+/// "Tra circa 3 settimane", "tra circa 5 giorni".
+pub fn when(days: f64) -> String {
+    let d = days.round().max(1.0) as u64;
+    if d < 14 {
+        format!("tra circa {d} {}", if d == 1 { "giorno" } else { "giorni" })
+    } else if d < 60 {
+        format!("tra circa {} settimane", (days / 7.0).round() as u64)
+    } else {
+        format!("tra circa {} mesi", (days / 30.0).round() as u64)
+    }
+}

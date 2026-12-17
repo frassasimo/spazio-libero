@@ -90,9 +90,25 @@ function donut(pct: number, size: number, full: boolean, id: string): string {
     <text x="50%" y="63%" text-anchor="middle" class="dn-sub">occupato</text></svg>`;
 }
 
+type Forecast = { drive: string; free: number; total: number; change: number; change_days: number; per_day: number; days_left: number | null };
+function whenText(days: number): string {
+  const d = Math.max(1, Math.round(days));
+  if (d < 14) return `tra circa ${d} ${d === 1 ? "giorno" : "giorni"}`;
+  if (d < 60) return `tra circa ${Math.round(days / 7)} settimane`;
+  return `tra circa ${Math.round(days / 30)} mesi`;
+}
+function forecastHtml(f?: Forecast): string {
+  if (!f || f.change_days < 1) return "";
+  const days = Math.round(f.change_days);
+  const ch = Math.abs(f.change) < 200e6 ? `stabile negli ultimi ${days} giorni` : `${f.change > 0 ? "+" : "−"}${human(Math.abs(f.change))} negli ultimi ${days} giorni`;
+  const warn = f.days_left !== null && f.days_left <= 60;
+  return `<div class="fc ${warn ? "warn" : ""}">${f.change > 200e6 ? "📈" : f.change < -200e6 ? "📉" : "➖"} ${ch}${f.days_left !== null ? `<br><b>A questo ritmo è pieno ${whenText(f.days_left)}</b> <span class="muted">(stima)</span>` : ""}</div>`;
+}
+
 async function showOverview() {
   drives = await invoke<Drive[]>("list_drives");
   await refreshScans();
+  const fcs = await invoke<Forecast[]>("forecasts").catch(() => [] as Forecast[]);
   if (current !== "panoramica") return;
   const total = drives.reduce((a, d) => a + d.total, 0), free = drives.reduce((a, d) => a + d.free, 0);
   const used = total - free, pct = total ? (used / total) * 100 : 0;
@@ -102,7 +118,7 @@ async function showOverview() {
       ${donut(pct, 170, pct > 90, "all")}
       <div><div class="muted">Tutte le memorie insieme</div><div class="bignum">${human(free)} liberi</div>
         <div class="muted" style="font-size:13px">${human(used)} occupati su ${human(total)} · ${drives.length} ${drives.length === 1 ? "disco" : "dischi"}</div>
-        <div class="toolbar"><button class="btn primary" id="toclean">🧹 Libera spazio subito</button><button class="btn" id="tosugg">💡 Cosa posso eliminare?</button></div></div>
+        <div class="toolbar"><button class="btn primary" id="toclean">🎯 Libera spazio subito</button><button class="btn" id="tosugg">💡 Cosa posso eliminare?</button></div></div>
     </div>
     <div class="donuts">${drives.map((d, i) => {
       const u = d.total - d.free, p = d.total ? (u / d.total) * 100 : 0;
@@ -112,11 +128,20 @@ async function showOverview() {
         <div class="muted">${mediaLabel(d) || kind[d.kind] || ""}</div>
         <div class="legend2"><span><i style="background:#a78bfa"></i>Occupato ${human(u)}</span><span><i style="background:#26325c"></i>Libero ${human(d.free)}</span></div>
         ${p > 90 ? `<div class="warn">⚠️ Quasi pieno</div>` : ""}
+        ${forecastHtml(fcs.find((f) => norm(f.drive) === norm(d.path)))}
+        ${(fcs.find((f) => norm(f.drive) === norm(d.path))?.change ?? 0) > 1e9 ? `<button class="btn grew" data-grew="${esc(d.path)}">Cosa è cresciuto?</button>` : ""}
       </div>`;
     }).join("")}</div>`;
   requestAnimationFrame(() => requestAnimationFrame(() =>
     app.querySelectorAll<SVGCircleElement>(".arc").forEach((a) => a.setAttribute("stroke-dashoffset", a.dataset.to!))));
   app.querySelectorAll<HTMLElement>(".dcard").forEach((c) => (c.onclick = () => { goTab("dischi"); openDrive(c.dataset.path!); }));
+  app.querySelectorAll<HTMLButtonElement>("[data-grew]").forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    goTab("dischi");
+    const path = b.dataset.grew!;
+    // con un'analisi già fatta mostro subito i confronti; altrimenti la rifaccio
+    if (scanFor(path)) { history.length = 0; showDir(scanFor(path)!.root, false); } else startScan(path);
+  }));
   app.querySelector<HTMLButtonElement>("#toclean")!.onclick = () => goTab("piano", true);
   app.querySelector<HTMLButtonElement>("#tosugg")!.onclick = () => goTab("suggerimenti", true);
 }
@@ -247,6 +272,10 @@ async function showDir(dir: string, push = true) {
   const cloudTotal = items.reduce((a, i) => a + i.cloud_bytes, 0);
   // Per tipo di file in tutta la cartella (sottocartelle comprese)
   const cats = await invoke<[string, number][]>("dir_categories", { path: dir }).catch(() => [] as [string, number][]);
+  type Growth = { since: number; total: number | null; items: Record<string, number>; top: [string, number][] };
+  const gr = await invoke<Growth>("dir_growth", { path: dir }).catch(() => ({ since: 0, total: null, items: {}, top: [] } as Growth));
+  const since = gr.since ? sinceText(gr.since) : "";
+  const top = gr.top.filter(([, d]) => d > 0).slice(0, 6);
 
   app.innerHTML = `<div class="navbar">
       <button class="btn" id="back" ${history.length ? "" : "disabled"}>← Indietro</button>
@@ -255,7 +284,10 @@ async function showDir(dir: string, push = true) {
       <span style="width:6px"></span>${crumbs(root, dir)}
     </div>
     <div class="summary"><span class="bignum">${human(total)}</span><span class="muted" title="Occupa sul disco: lo spazio che si libera davvero. Dimensione dei file: quanto pesano i file, come li vede Esplora file.">occupa sul disco${Math.abs(filesTotal - total) > 1e6 ? ` · ${human(filesTotal)} di file` : ""} · ${num(items.length)} elementi · dal più pesante${cloudTotal ? ` · ☁️ ${human(cloudTotal)} solo su OneDrive` : ""}</span>
+      ${gr.total !== null && Math.abs(gr.total) >= 100e6 ? `<span class="growth ${gr.total > 0 ? "up" : "down"}" title="Rispetto all'analisi del ${date(gr.since)}">${gr.total > 0 ? "▲ +" : "▼ −"}${human(Math.abs(gr.total))} ${since}</span>` : ""}
       <span style="flex:1"></span><span id="trashbox"></span></div>
+    ${top.length && norm(dir) === norm(root) ? `<details class="grewbox" open><summary>📈 Cosa è cresciuto ${since}</summary>
+      <div class="grewlist">${top.map(([p, d]) => `<a href="#" data-go="${esc(p)}"><span>${esc(p.slice(root.replace(/[\\/]$/, "").length + 1) || p)}</span><b>+${human(d)}</b></a>`).join("")}</div></details>` : ""}
     <div class="catbar">${cats.map(([c, v]) => `<div title="${cat(c).label}: ${human(v)}" style="width:${(v / Math.max(total, 1)) * 100}%;background:${cat(c).color}"></div>`).join("")}</div>
     <div class="muted" style="margin:-2px 0 6px">Di cosa è fatto questo spazio:</div>
     <div class="legend">${cats.slice(0, 7).map(([c, v]) => `<span><i style="background:${cat(c).color}"></i>${cat(c).label} ${human(v)}</span>`).join("")}</div>
@@ -267,6 +299,7 @@ async function showDir(dir: string, push = true) {
         <div class="ic" style="background:${c.color}22;box-shadow:inset 0 0 0 1px ${c.color}44">${i.unreadable ? "🔒" : c.ic}${i.cloud_bytes ? `<span class="cloud" title="${allCloud ? "Solo su OneDrive: non occupa spazio su questo disco" : `${human(i.cloud_bytes)} sono solo su OneDrive`}">☁️</span>` : ""}</div>
         <div class="nm">${esc(i.name)}</div>
         <div class="sz">${human(i.on_disk)}</div>
+        ${growthNote(gr.items[i.path], since)}
         ${sizeNote(i, allCloud)}
         <div class="pc">${(i.share * 100).toFixed(1)}%${i.is_dir ? ` · ${num(i.files)} file` : ` · ${date(i.modified)}`}</div>
         <div class="share"><div style="width:${Math.max(i.share * 100, 1)}%;background:${c.color}"></div></div>
@@ -282,12 +315,26 @@ async function showDir(dir: string, push = true) {
   };
   app.querySelector<HTMLButtonElement>("#home")!.onclick = showHome;
   app.querySelectorAll<HTMLElement>(".crumb").forEach((a) => (a.onclick = () => showDir(a.dataset.dir!)));
+  app.querySelectorAll<HTMLElement>("[data-go]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showDir(a.dataset.go!); }));
   app.querySelectorAll<HTMLElement>(".tile").forEach((t) => {
     const cb = t.querySelector("input")!;
     cb.onclick = (ev) => { ev.stopPropagation(); toggle(t.dataset.path!, cb.checked); t.classList.toggle("sel", cb.checked); };
     if (t.dataset.dir === "true") t.onclick = () => showDir(t.dataset.path!);
   });
   renderTrashBox(() => showDir(dir, false));
+}
+
+/** "da lunedì", "da ieri", "dal 3/12". */
+function sinceText(t: number): string {
+  const d = new Date(t * 1000), days = Math.floor((Date.now() / 1000 - t) / 86400);
+  if (days < 1) return "da oggi";
+  if (days < 2) return "da ieri";
+  if (days < 7) return "da " + d.toLocaleDateString("it-IT", { weekday: "long" });
+  return "dal " + d.toLocaleDateString("it-IT", { day: "numeric", month: "numeric" });
+}
+function growthNote(delta: number | undefined, since: string): string {
+  if (delta === undefined || Math.abs(delta) < 100e6) return "";
+  return `<div class="pc growth ${delta > 0 ? "up" : "down"}">${delta > 0 ? "▲ +" : "▼ −"}${human(Math.abs(delta))} ${since}</div>`;
 }
 
 /** Seconda riga della tessera: quando lo spazio sul disco è diverso dalla dimensione dei file. */
@@ -1092,6 +1139,8 @@ async function botCollect() {
       const p = d.total ? ((d.total - d.free) / d.total) * 100 : 0;
       if (p >= 90) tips.push({ text: `⚠️ Il disco <b>${esc(d.path.replace(/\\$/, ""))}</b> è pieno al ${p.toFixed(0)}%. Vediamo cosa occupa spazio?`, action: ["Esplora", () => { goTab("dischi"); openDrive(d.path); }] });
     }
+    const fcs = await invoke<Forecast[]>("forecasts").catch(() => [] as Forecast[]);
+    for (const f of fcs) if (f.days_left !== null && f.days_left <= 30) tips.push({ text: `📈 Il disco <b>${esc(f.drive.replace(/\\$/, ""))}</b> si riempie di circa ${human(f.per_day)} al giorno: a questo ritmo è pieno ${whenText(f.days_left)}.`, action: ["Fai spazio", () => goTab("piano", true)] });
     const h = await invoke<{ is_admin: boolean; recycle_bytes: number; hibernate_bytes: number }>("hidden_space");
     if (h.recycle_bytes > 500e6) tips.push({ text: `🗑️ Nel Cestino ci sono ancora <b>${human(h.recycle_bytes)}</b>.`, action: ["Apri il Cestino", () => goTab("cestino", true)] });
     const c = await invoke<{ size: number; safety: string; found: boolean }[]>("cache_report");

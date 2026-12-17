@@ -1,6 +1,7 @@
 //! Collegamento tra il motore (spazio-core) e l'interfaccia.
 
 mod auto;
+mod hist;
 mod update;
 
 use rayon::prelude::*;
@@ -19,6 +20,8 @@ struct AppState {
     scans: Mutex<HashMap<PathBuf, scan::Node>>,
     scanning: Mutex<Option<String>>,
     progress: Mutex<Option<Arc<scan::Progress>>>,
+    /// Per ogni analisi, il riassunto di un'analisi precedente con cui confrontarla.
+    baselines: Mutex<HashMap<PathBuf, spazio_core::history::Snapshot>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -127,6 +130,10 @@ fn start_scan(path: String, app: AppHandle, state: State<'_, AppState>) -> Resul
             use tauri::Manager;
             let state = app.state::<AppState>();
             if !cancelled {
+                match hist::after_scan(&app, &root, &tree) {
+                    Some(b) => state.baselines.lock().unwrap().insert(root.clone(), b),
+                    None => state.baselines.lock().unwrap().remove(&root),
+                };
                 state.scans.lock().unwrap().insert(root.clone(), tree);
             }
             let mut sc = state.scanning.lock().unwrap();
@@ -152,6 +159,72 @@ fn list_dir(path: String, state: State<'_, AppState>) -> Result<Vec<scan::Item>,
     let dir = PathBuf::from(&path);
     let root = root_for(&scans, &dir).ok_or("Questa cartella non è ancora stata analizzata")?;
     scan::list_children(&scans[root], root, &dir).ok_or_else(|| "Cartella non trovata".into())
+}
+
+#[derive(Serialize)]
+struct Growth {
+    /// Data dell'analisi con cui si confronta (0 se non c'è).
+    since: u64,
+    /// Variazione della cartella stessa.
+    total: Option<i64>,
+    /// Percorso completo -> variazione, solo per le cartelle che si possono confrontare.
+    items: HashMap<String, i64>,
+    /// Le cartelle cresciute di più in tutta l'analisi.
+    top: Vec<(String, i64)>,
+}
+
+fn rel_key(root: &Path, p: &Path) -> Option<String> {
+    let rel = p.strip_prefix(root).ok()?;
+    Some(
+        rel.components()
+            .filter_map(|c| match c {
+                std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\\"),
+    )
+}
+
+/// Quanto sono cresciute le cartelle rispetto all'analisi precedente.
+#[tauri::command]
+fn dir_growth(path: String, state: State<'_, AppState>) -> Growth {
+    let empty = Growth { since: 0, total: None, items: HashMap::new(), top: vec![] };
+    let scans = state.scans.lock().unwrap();
+    let dir = PathBuf::from(&path);
+    let Some(root) = root_for(&scans, &dir).cloned() else { return empty };
+    let baselines = state.baselines.lock().unwrap();
+    let Some(base) = baselines.get(&root) else { return empty };
+    let tree = &scans[&root];
+    let Some(node) = scan::find(tree, &root, &dir) else { return empty };
+    let Some(rel) = rel_key(&root, &dir) else { return empty };
+    let delta = |key: &str, now: u64| -> Option<i64> {
+        match base.sizes.get(key) {
+            Some(&old) => Some(now as i64 - old as i64),
+            // cartella nuova (o sotto i 100 MB l'altra volta): solo se ora è grande
+            None if now >= 1_000_000_000 => Some(now as i64 - 100_000_000),
+            None => None,
+        }
+    };
+    let mut items = HashMap::new();
+    for c in node.children.iter().filter(|c| c.is_dir) {
+        let key = if rel.is_empty() { c.name.to_string() } else { format!("{rel}\\{}", c.name) };
+        if let Some(d) = delta(&key, c.on_disk) {
+            items.insert(dir.join(&*c.name).to_string_lossy().into_owned(), d);
+        }
+    }
+    let now_snap = spazio_core::history::snapshot_of(tree, 0, 100_000_000, 5);
+    let top = spazio_core::history::grown(base, &now_snap, 500_000_000)
+        .into_iter()
+        .map(|(k, d)| (root.join(k.replace('\\', std::path::MAIN_SEPARATOR_STR)).to_string_lossy().into_owned(), d))
+        .collect();
+    Growth { since: base.t, total: base.sizes.get(&rel).map(|&o| node.on_disk as i64 - o as i64), items, top }
+}
+
+/// Previsione "disco pieno tra..." per ogni disco, dallo storico dello spazio libero.
+#[tauri::command]
+async fn forecasts(app: AppHandle) -> Vec<spazio_core::history::Forecast> {
+    tauri::async_runtime::spawn_blocking(move || hist::forecasts(&app)).await.unwrap_or_default()
 }
 
 /// Spazio per tipo di file dentro una cartella già analizzata.
@@ -589,6 +662,9 @@ pub fn run() {
                 });
                 return Ok(());
             }
+            // annota lo spazio libero di oggi (per la previsione "disco pieno tra...")
+            let h = app.handle().clone();
+            std::thread::spawn(move || hist::record_samples(&h));
             let cfg = app.config().app.windows[0].clone();
             tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
             Ok(())
@@ -601,6 +677,8 @@ pub fn run() {
             cancel_scan,
             list_dir,
             dir_categories,
+            dir_growth,
+            forecasts,
             move_items,
             recycle_list,
             recycle_restore,

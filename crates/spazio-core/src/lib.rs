@@ -7,6 +7,7 @@ pub mod cleaner;
 pub mod cloud;
 pub mod disksize;
 pub mod drives;
+pub mod history;
 pub mod hogs;
 pub mod folders;
 pub mod mover;

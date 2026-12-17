@@ -102,16 +102,40 @@ pub fn run_now(app: &AppHandle, notify_always: bool) -> u64 {
     if freed > 0 || notify_always {
         notify(app, "SpazioLibero", &format!("Pulizia automatica fatta: liberati {}.", human(freed)));
     }
-    if s.warn_enabled {
-        for (name, p, free) in full_drives(s.warn_percent) {
+    check_drives(app, &s);
+    freed
+}
+
+/// Avvisi: disco oltre la soglia, oppure che si sta riempiendo in fretta (previsione).
+fn check_drives(app: &AppHandle, s: &Settings) {
+    crate::hist::record_samples(app);
+    if !s.warn_enabled {
+        return;
+    }
+    let full = full_drives(s.warn_percent);
+    for (name, p, free) in &full {
+        notify(
+            app,
+            &format!("Disco {name} quasi pieno"),
+            &format!("È pieno al {p:.0}%: restano {} liberi. Apri SpazioLibero per fare spazio.", human(*free)),
+        );
+    }
+    for f in crate::hist::due_notices(app) {
+        let name = f.drive.trim_end_matches('\\').to_string();
+        if full.iter().any(|(n, _, _)| *n == name) {
+            continue; // già avvisato sopra
+        }
+        if let Some(days) = f.days_left {
             notify(
                 app,
-                &format!("Disco {name} quasi pieno"),
-                &format!("È pieno al {p:.0}%: restano {} liberi. Apri SpazioLibero per fare spazio.", human(free)),
+                &format!("Disco {name}: pieno {}", crate::hist::when(days)),
+                &format!(
+                    "Negli ultimi giorni si riempie di circa {} al giorno. È una stima: apri SpazioLibero per vedere cosa cresce.",
+                    human(f.per_day as u64)
+                ),
             );
         }
     }
-    freed
 }
 
 #[cfg(windows)]
@@ -157,14 +181,8 @@ pub fn scheduled_run(app: &AppHandle) {
     let due = s.auto_clean && now.saturating_sub(s.last_run) + 3600 >= days * 86_400;
     if due {
         run_now(app, false);
-    } else if s.warn_enabled {
-        for (name, p, free) in full_drives(s.warn_percent) {
-            notify(
-                app,
-                &format!("Disco {name} quasi pieno"),
-                &format!("È pieno al {p:.0}%: restano {} liberi. Apri SpazioLibero per fare spazio.", human(free)),
-            );
-        }
+    } else {
+        check_drives(app, &s);
     }
 }
 

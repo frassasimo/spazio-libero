@@ -242,3 +242,16 @@ main { padding-bottom: 110px; }
 .plan-run { min-width: 460px; max-width: 560px; text-align: left; }
 .plan-run .bignum { text-align: center; }
 .plan-result { margin: 14px 0; font-size: 15px; }
+/* Storico e previsione */
+.fc { margin-top: 10px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.fc.warn b { color: var(--amber, #fbbf24); }
+.btn.grew { margin-top: 8px; font-size: 13px; padding: 5px 12px; }
+.growth { font-size: 13px; }
+.growth.up { color: #fbbf24; }
+.growth.down { color: #4ade80; }
+.grewbox { margin: 4px 0 14px; background: #121a33; border: 1px solid #22305a; border-radius: 12px; padding: 10px 14px; }
+.grewbox summary { cursor: pointer; font-weight: 600; }
+.grewlist { display: grid; gap: 4px; margin-top: 8px; }
+.grewlist a { display: flex; justify-content: space-between; gap: 16px; color: var(--text); text-decoration: none; padding: 4px 8px; border-radius: 8px; }
+.grewlist a:hover { background: #1b2647; }
+.grewlist b { color: #fbbf24; white-space: nowrap; }
