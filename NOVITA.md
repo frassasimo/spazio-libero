@@ -1,6 +1,7 @@
-Novità della versione 0.7.1
-- OneDrive: i file "solo online" non vengono più riscaricati. La ricerca dei doppioni, Foto e video doppi e Sposta su un altro disco non aprono più i file che sono solo nel cloud.
-- Esplora mostra lo spazio che i file occupano davvero sul disco: i file solo su OneDrive contano zero e hanno una nuvoletta ☁️.
-- "Cosa posso eliminare?" non propone più file solo su OneDrive: eliminarli non libererebbe spazio e li toglierebbe anche dal cloud.
-- Foto e video doppi cerca nelle cartelle Immagini e Video vere, anche quando il backup di OneDrive le ha spostate.
-- Bit ti avvisa se selezioni un file che è solo su OneDrive.
+Novità della versione 0.8 · Numeri giusti e il piano "Mi servono 50 GB"
+- 🎯 Fai spazio: scrivi quanti GB ti servono (o scegli "per un gioco", "per un aggiornamento di Windows") e SpazioLibero prepara un piano che parte dalle cose più sicure. Una barra mostra quanto manca, un pulsante fa tutto e alla fine ti dice quanto hai liberato.
+- 📏 Spazio vero sul disco: Esplora mostra quanto occupa davvero ogni cartella, contando i file compressi, i blocchi del disco e i file di Windows con più nomi una sola volta. Se è diverso, vedi anche la dimensione dei file.
+- ☁️ OneDrive: i file "solo online" non vengono più riscaricati (doppioni, foto doppie, Sposta), contano zero e hanno una nuvoletta. Foto e video doppi cerca nelle cartelle Immagini e Video vere.
+- 🐘 Mangia-spazio di Windows: in "Pulisci file inutili" trovi i guasti e gli sprechi noti (registri CBS, driver vecchi, WinSxS, installer NVIDIA, indice di ricerca, copie shadow senza limite, Recall, Windows.old) con semaforo, spiegazione e i comandi ufficiali di Microsoft, sempre dopo la tua conferma.
+- 📈 Storico e previsione: la Panoramica dice quanto è cresciuto ogni disco negli ultimi giorni e, se si sta riempiendo, quando sarà pieno (è una stima). Esplora mostra cosa è cresciuto dall'analisi precedente. Arriva anche una notifica se un disco si riempie in fretta.
+- ♻️ Annulla per 7 giorni: le pulizie gialle mettono i file nel Cestino invece di eliminarli. Nel Cestino li riconosci, puoi rimetterli a posto, e dopo 7 giorni si svuotano da soli.
