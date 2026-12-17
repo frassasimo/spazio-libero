@@ -27,6 +27,9 @@ pub struct Settings {
     pub tray_hint_shown: bool,
     /// Voce «Analizza con SpazioLibero» nel tasto destro di Esplora file.
     pub explorer_menu: bool,
+    /// Bit manda un riassunto una volta a settimana.
+    pub weekly_summary: bool,
+    pub last_summary: u64,
 }
 
 impl Default for Settings {
@@ -41,6 +44,8 @@ impl Default for Settings {
             tray_on_close: true,
             tray_hint_shown: false,
             explorer_menu: true,
+            weekly_summary: true,
+            last_summary: 0,
         }
     }
 }
@@ -122,6 +127,7 @@ pub fn run_now(app: &AppHandle, notify_always: bool) -> u64 {
 fn check_drives(app: &AppHandle, s: &Settings) {
     crate::hist::purge_expired(app);
     crate::hist::record_samples(app);
+    weekly_note(app);
     if !s.warn_enabled {
         return;
     }
@@ -179,6 +185,27 @@ fn schedule(_s: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+/// Riassunto settimanale di Bit come notifica (al massimo una volta ogni 7 giorni).
+fn weekly_note(app: &AppHandle) {
+    let mut s = load(app);
+    let now = crate::hist::now();
+    if !s.weekly_summary || now.saturating_sub(s.last_summary) < 7 * 86_400 {
+        return;
+    }
+    let lines = crate::hist::weekly(app);
+    if lines.is_empty() {
+        return;
+    }
+    let mut text = lines.join(". ");
+    text.push('.');
+    if let Some(first) = text.get(..1) {
+        text = first.to_uppercase() + &text[1..];
+    }
+    notify(app, "🤖 Bit: la tua settimana", &text);
+    s.last_summary = now;
+    let _ = save(app, &s);
+}
+
 /// Avvio pianificato (--auto): pulisce solo se è passato abbastanza tempo.
 pub fn scheduled_run(app: &AppHandle) {
     let s = load(app);
@@ -211,6 +238,7 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, Stri
     s.last_run = old.last_run;
     s.last_freed = old.last_freed;
     s.tray_hint_shown = old.tray_hint_shown;
+    s.last_summary = old.last_summary;
     s.warn_percent = s.warn_percent.clamp(50, 99);
     schedule(&s)?;
     save(&app, &s)?;

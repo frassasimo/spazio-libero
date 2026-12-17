@@ -294,3 +294,9 @@ body.simple:not(.showall) aside button[data-tab]:not([data-tab=panoramica]):not(
 .health.bad { color: #f87171; font-weight: 650; }
 .hnote { font-size: 12px; font-weight: 400; margin-top: 2px; opacity: .9; }
 .hwarn { display: block; color: var(--amber); font-size: 12px; margin-top: 2px; }
+
+/* ---------- Bit impara (idea 19) ---------- */
+.bot-acts { display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; margin-top: 6px; }
+.bot-acts .bot-act { margin-top: 0; }
+.bot-later { white-space: nowrap; background: none; border: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; padding: 2px 4px; text-decoration: underline; }
+.bot-later:hover { color: var(--text); }

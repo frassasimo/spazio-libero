@@ -1243,7 +1243,7 @@ function bindPicker() {
 }
 
 // ---------- Pulizia automatica ----------
-type Settings = { auto_clean: boolean; frequency: string; warn_enabled: boolean; warn_percent: number; last_run: number; last_freed: number; tray_on_close: boolean; tray_hint_shown: boolean; explorer_menu: boolean };
+type Settings = { auto_clean: boolean; frequency: string; warn_enabled: boolean; warn_percent: number; last_run: number; last_freed: number; tray_on_close: boolean; tray_hint_shown: boolean; explorer_menu: boolean; weekly_summary: boolean; last_summary: number };
 async function showSettings() {
   const st = await invoke<Settings>("get_settings");
   const targets = await invoke<string[]>("auto_clean_targets");
@@ -1263,6 +1263,11 @@ async function showSettings() {
         <span style="font-size:22px">🖱️</span>
         <div class="main"><div class="t">«Analizza con SpazioLibero» nel tasto destro</div>
           <div class="muted">Clic destro su una cartella o un disco in Esplora file. Su Windows 11 è sotto «Mostra altre opzioni».</div></div></label>
+      <label class="row"><input type="checkbox" id="weekly" ${st.weekly_summary ? "checked" : ""}>
+        <span style="font-size:22px">🤖</span>
+        <div class="main"><div class="t">Riassunto settimanale di Bit</div>
+          <div class="muted">Una notifica a settimana: quanto sono cresciuti i dischi e dove. Bit ricorda anche i consigli che hai ignorato e i file che tieni.</div></div>
+        <button class="btn" id="bitreset">Ricomincia da capo</button></label>
     </div>
     <h3>Pulizia automatica</h3><div class="sub">SpazioLibero può lavorare da solo, anche con il programma chiuso.</div>
     <div class="list">
@@ -1285,13 +1290,21 @@ async function showSettings() {
   const save = async () => {
     const s: Settings = { ...st, auto_clean: app.querySelector<HTMLInputElement>("#auto")!.checked, frequency: freq.value,
       warn_enabled: app.querySelector<HTMLInputElement>("#warn")!.checked, warn_percent: Number(pct.value),
-      tray_on_close: app.querySelector<HTMLInputElement>("#tray")!.checked, explorer_menu: app.querySelector<HTMLInputElement>("#xmenu")!.checked };
+      tray_on_close: app.querySelector<HTMLInputElement>("#tray")!.checked, explorer_menu: app.querySelector<HTMLInputElement>("#xmenu")!.checked,
+      weekly_summary: app.querySelector<HTMLInputElement>("#weekly")!.checked };
     try { await invoke("set_settings", { settings: s }); toast("✓ Impostazioni salvate"); } catch (e) { toast(String(e)); }
   };
-  app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("#auto,#warn,#freq,#pct,#tray,#xmenu").forEach((el) => (el.onchange = save));
+  app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("#auto,#warn,#freq,#pct,#tray,#xmenu,#weekly").forEach((el) => (el.onchange = save));
   const simpleBox = app.querySelector<HTMLInputElement>("#simple")!;
   simpleBox.onchange = () => { setSimple(simpleBox.checked); toast(simpleBox.checked ? "✓ Modalità semplice accesa" : "✓ Ora vedi tutte le funzioni"); };
   app.querySelector<HTMLButtonElement>("#welcome")!.onclick = (e) => { e.preventDefault(); showWelcome(); };
+  app.querySelector<HTMLButtonElement>("#bitreset")!.onclick = (e) => {
+    e.preventDefault();
+    localStorage.removeItem("bitIgnora");
+    localStorage.removeItem("bitTenuti");
+    toast("✓ Bit ha dimenticato i consigli ignorati e i file che tenevi.");
+    botCollect();
+  };
   app.querySelector<HTMLButtonElement>("#now")!.onclick = async (e) => {
     (e.target as HTMLButtonElement).disabled = true;
     const freed = await invoke<number>("auto_clean_now");
@@ -1388,11 +1401,14 @@ async function showSuggestions() {
   let list: Suggestion[];
   try { list = await invoke<Suggestion[]>("suggestions", { root: suggRoot }); } catch (e) { toast(String(e)); return; }
   if (current !== "suggerimenti") return;
+  // Bit ricorda cosa hai deciso di tenere: non lo ripropone
+  const keptN = list.filter((x) => isKept(x.path)).length;
+  list = list.filter((x) => !isKept(x.path));
   const groups = Object.keys(KINDS).map((k) => [k, list.filter((s) => s.kind === k)] as const).filter(([, v]) => v.length);
   const total = list.reduce((a, s) => a + s.size, 0);
   app.innerHTML = `<h2>Cosa posso eliminare?</h2><div class="sub">Niente viene eliminato senza conferma, e tutto va nel Cestino. Sistema e programmi sono esclusi.</div>
     <div class="toolbar">${picker}<span style="flex:1"></span><span id="trashbox"></span></div>
-    <div class="hero"><div><div class="muted">Spazio che potresti recuperare</div><div class="bignum">${human(total)}</div></div></div>
+    <div class="hero"><div><div class="muted">Spazio che potresti recuperare</div><div class="bignum">${human(total)}</div>${keptN ? `<div class="muted">${keptN} ${keptN === 1 ? "file che tieni non è mostrato" : "file che tieni non sono mostrati"} <a href="#" id="unkeep">mostrali di nuovo</a></div>` : ""}</div></div>
     ${groups.length ? "" : "<p>Nessun suggerimento: il disco è in ordine 👍</p>"}
     ${groups.map(([k, v]) => `<h3>${KINDS[k]} · ${human(v.reduce((a, s) => a + s.size, 0))}</h3>
       <div class="list">${v.map((s) => `<label class="row">
@@ -1739,8 +1755,39 @@ document.querySelector<HTMLButtonElement>("#collapse")!.onclick = () => {
   localStorage.setItem("menuRidotto", c ? "1" : "0");
 };
 
+document.addEventListener("click", (e) => {
+  const a = (e.target as HTMLElement).closest("#unkeep");
+  if (!a) return;
+  e.preventDefault();
+  localStorage.setItem("bitTenuti", "[]");
+  toast("Ok, ti mostro di nuovo tutto.");
+  showSuggestions();
+});
+
 // ---------- Mini assistente: Bit, il robottino ----------
-type Tip = { text: string; action?: [string, () => void] };
+type Tip = { text: string; action?: [string, () => void]; id?: string; extra?: [string, () => void] };
+
+// ---------- Bit impara dalle tue scelte (idea 19), tutto sul PC ----------
+/** Consigli ignorati: id -> fino a quando (0 = per sempre). */
+function bitIgnored(): Record<string, number> { return JSON.parse(localStorage.getItem("bitIgnora") ?? "{}"); }
+function bitIgnore(id: string, days: number | null) {
+  const m = bitIgnored();
+  m[id] = days === null ? 0 : Date.now() / 1000 + days * DAY;
+  localStorage.setItem("bitIgnora", JSON.stringify(m));
+}
+function bitHidden(id?: string): boolean {
+  if (!id) return false;
+  const v = bitIgnored()[id];
+  return v !== undefined && (v === 0 || v > Date.now() / 1000);
+}
+/** File e cartelle che hai deciso di tenere: Bit non te li ripropone. */
+function bitKept(): string[] { return JSON.parse(localStorage.getItem("bitTenuti") ?? "[]"); }
+function bitKeep(path: string, on: boolean) {
+  const k = bitKept().filter((p) => norm(p) !== norm(path));
+  if (on) k.push(path);
+  localStorage.setItem("bitTenuti", JSON.stringify(k.slice(-500)));
+}
+const isKept = (path: string) => bitKept().some((p) => norm(p) === norm(path));
 const BOT_SVG = `<svg viewBox="0 0 80 88" width="76" height="84" aria-hidden="true">
   <defs><linearGradient id="botg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7dd3fc"/><stop offset="1" stop-color="#a78bfa"/></linearGradient></defs>
   <line x1="40" y1="14" x2="40" y2="4" stroke="#7dd3fc" stroke-width="3" stroke-linecap="round"/>
@@ -1771,22 +1818,31 @@ let botSeen = new Set<string>();
 
 function botRender(extra?: Tip) {
   const el = document.querySelector<HTMLElement>("#bot")!;
-  const tips: Tip[] = extra ? [extra] : [{ text: SECTION_TIPS[current] ?? SECTION_TIPS.panoramica }, ...botTips];
-  const hasNews = botTips.some((t) => !botSeen.has(t.text));
+  const live = botTips.filter((t) => !bitHidden(t.id));
+  const tips: Tip[] = extra ? [extra] : [{ text: SECTION_TIPS[current] ?? SECTION_TIPS.panoramica }, ...live];
+  const hasNews = live.some((t) => !botSeen.has(t.text));
   el.innerHTML = `${botOpen ? `<div class="bot-bubble">
       <button class="bot-x" title="Chiudi">✕</button>
-      ${tips.map((t, i) => `<div class="bot-tip">${t.text}${t.action ? `<button class="btn primary bot-act" data-i="${i}">${t.action[0]}</button>` : ""}</div>`).join("")}
+      ${tips.map((t, i) => `<div class="bot-tip">${t.text}<div class="bot-acts">${t.action ? `<button class="btn primary bot-act" data-i="${i}">${t.action[0]}</button>` : ""}${t.extra ? `<button class="btn bot-extra" data-i="${i}">${t.extra[0]}</button>` : ""}
+        ${t.id ? `<button class="bot-later" data-i="${i}" data-days="7">Non ora</button><button class="bot-later" data-i="${i}">Non chiedermelo più</button>` : ""}</div></div>`).join("")}
     </div>` : ""}
-    <button class="bot-body" title="Bit, il tuo assistente">${BOT_SVG}${!botOpen && hasNews ? `<span class="bot-badge">${botTips.length}</span>` : ""}</button>`;
+    <button class="bot-body" title="Bit, il tuo assistente">${BOT_SVG}${!botOpen && hasNews ? `<span class="bot-badge">${live.length}</span>` : ""}</button>`;
   el.querySelector<HTMLButtonElement>(".bot-body")!.onclick = () => { botOpen = !botOpen; if (botOpen) botTips.forEach((t) => botSeen.add(t.text)); botRender(); };
   el.querySelector<HTMLButtonElement>(".bot-x")?.addEventListener("click", () => { botOpen = false; botRender(); });
   el.querySelectorAll<HTMLButtonElement>(".bot-act").forEach((b) => (b.onclick = () => { tips[Number(b.dataset.i)].action![1](); botOpen = false; botRender(); }));
+  el.querySelectorAll<HTMLButtonElement>(".bot-extra").forEach((b) => (b.onclick = () => { tips[Number(b.dataset.i)].extra![1](); }));
+  el.querySelectorAll<HTMLButtonElement>(".bot-later").forEach((b) => (b.onclick = () => {
+    const t = tips[Number(b.dataset.i)];
+    bitIgnore(t.id!, b.dataset.days ? Number(b.dataset.days) : null);
+    toast(b.dataset.days ? "Ok, te lo ricordo tra una settimana." : "Ok, non te lo dico più.");
+    botRender();
+  }));
 }
 
 /** Bit dice qualcosa subito (es. il consiglio su un file selezionato). */
-function botSay(text: string, action?: [string, () => void]) {
+function botSay(text: string, action?: [string, () => void], extra?: [string, () => void]) {
   botOpen = true;
-  botRender({ text, action });
+  botRender({ text, action, extra });
 }
 
 /** Consiglio dell'esperto offline sull'ultimo elemento selezionato. */
@@ -1795,7 +1851,13 @@ async function botAdvise(path: string) {
   if (!a) return;
   const face: Record<string, string> = { safe: "✅ Puoi eliminarlo.", caution: "🤔 Puoi, ma controlla.", keep: "⛔ Meglio non toccarlo.", unknown: "❓ Non lo conosco." };
   const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-  botSay(`<b>${esc(name)}</b><br>${face[a.verdict] ?? ""} ${esc(a.text)}`);
+  if (isKept(path)) {
+    botSay(`<b>${esc(name)}</b><br>✋ Avevi deciso di tenerlo: non te lo propongo tra le cose da eliminare.`, undefined,
+      ["Ho cambiato idea", () => { bitKeep(path, false); toast("Ok, lo dimentico."); botAdvise(path); }]);
+    return;
+  }
+  botSay(`<b>${esc(name)}</b><br>${face[a.verdict] ?? ""} ${esc(a.text)}`, undefined,
+    ["✋ Lo tengo", () => { bitKeep(path, true); selected.delete(path); toast(`Ricordo che «${name}» lo tieni.`); botOpen = false; renderTrashBox(() => { if (view.kind === "dir") showDir(view.dir, false); }); botRender(); }]);
 }
 
 /** Raccoglie i consigli importanti (dischi pieni, cache, Cestino...). */
@@ -1805,17 +1867,24 @@ async function botCollect() {
     const ds = await invoke<Drive[]>("list_drives");
     for (const d of ds) {
       const p = d.total ? ((d.total - d.free) / d.total) * 100 : 0;
-      if (p >= 90) tips.push({ text: `⚠️ Il disco <b>${esc(d.path.replace(/\\$/, ""))}</b> è pieno al ${p.toFixed(0)}%. Vediamo cosa occupa spazio?`, action: ["Esplora", () => { goTab("dischi"); openDrive(d.path); }] });
+      if (p >= 90) tips.push({ id: `pieno-${d.path}`, text: `⚠️ Il disco <b>${esc(d.path.replace(/\\$/, ""))}</b> è pieno al ${p.toFixed(0)}%. Vediamo cosa occupa spazio?`, action: ["Esplora", () => { goTab("dischi"); openDrive(d.path); }] });
     }
     const fcs = await invoke<Forecast[]>("forecasts").catch(() => [] as Forecast[]);
-    for (const f of fcs) if (f.days_left !== null && f.days_left <= 30) tips.push({ text: `📈 Il disco <b>${esc(f.drive.replace(/\\$/, ""))}</b> si riempie di circa ${human(f.per_day)} al giorno: a questo ritmo è pieno ${whenText(f.days_left)}.`, action: ["Fai spazio", () => goTab("piano", true)] });
+    const week = await invoke<string[]>("weekly_summary").catch(() => [] as string[]);
+    if (week.length) tips.push({ id: `settimana-${Math.floor(Date.now() / 1000 / (7 * DAY))}`, text: `📅 <b>Questa settimana</b>: ${week.map(esc).join("; ")}.`, action: ["Vediamo", () => goTab("panoramica", true)] });
+    for (const f of fcs) if (f.days_left !== null && f.days_left <= 30) tips.push({ id: `previsione-${f.drive}`, text: `📈 Il disco <b>${esc(f.drive.replace(/\\$/, ""))}</b> si riempie di circa ${human(f.per_day)} al giorno: a questo ritmo è pieno ${whenText(f.days_left)}.`, action: ["Fai spazio", () => goTab("piano", true)] });
     const h = await invoke<{ is_admin: boolean; recycle_bytes: number; hibernate_bytes: number }>("hidden_space");
-    if (h.recycle_bytes > 500e6) tips.push({ text: `🗑️ Nel Cestino ci sono ancora <b>${human(h.recycle_bytes)}</b>.`, action: ["Apri il Cestino", () => goTab("cestino", true)] });
+    if (h.recycle_bytes > 500e6) tips.push({ id: "cestino", text: `🗑️ Nel Cestino ci sono ancora <b>${human(h.recycle_bytes)}</b>.`, action: ["Apri il Cestino", () => goTab("cestino", true)] });
     const c = await invoke<{ size: number; safety: string; found: boolean }[]>("cache_report");
     const safe = c.filter((r) => r.found && r.safety === "safe").reduce((a, r) => a + r.size, 0);
-    if (safe > 300e6) tips.push({ text: `🧹 Ho trovato <b>${human(safe)}</b> di file inutili che si possono pulire senza rischi.`, action: ["Pulisci", () => goTab("pulizia", true)] });
+    if (safe > 300e6) tips.push({ id: "cache", text: `🧹 Ho trovato <b>${human(safe)}</b> di file inutili che si possono pulire senza rischi.`, action: ["Pulisci", () => goTab("pulizia", true)] });
     const st = await invoke<{ auto_clean: boolean }>("get_settings");
-    if (!st.auto_clean) tips.push({ text: "💡 Lo sapevi? Posso pulire da solo ogni settimana.", action: ["Attiva", () => goTab("impostazioni", true)] });
+    if (!st.auto_clean) tips.push({ id: "auto", text: "💡 Lo sapevi? Posso pulire da solo ogni settimana.", action: ["Attiva", () => goTab("impostazioni", true)] });
+    // i "mangia-spazio" di Windows con qualcosa da liberare
+    const hogs = await invoke<Hog[]>("windows_hogs").catch(() => [] as Hog[]);
+    hogsCache ??= hogs;
+    for (const g of hogs.filter((x) => (x.level === "warn" || x.level === "bad") && (x.freeable ?? 0) > 1e9).slice(0, 2))
+      tips.push({ id: `hog-${g.id}`, text: `🐘 <b>${esc(g.name)}</b>: si possono liberare circa ${human(g.freeable ?? 0)}.`, action: ["Vediamo", () => goTab("pulizia", true)] });
   } catch { /* consigli facoltativi */ }
   botTips = tips;
   botRender();

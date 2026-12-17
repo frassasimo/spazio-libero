@@ -129,6 +129,49 @@ pub fn grown(base: &Snapshot, now: &Snapshot, min_delta: u64) -> Vec<(String, i6
     out
 }
 
+/// Riassunto della settimana per Bit (idea 19): "C: è cresciuto di 3 GB, quasi tutto in Download".
+/// Una riga per disco cambiato di almeno 1 GB negli ultimi 7 giorni.
+pub fn weekly_summary(h: &History, now: u64) -> Vec<String> {
+    const GB: i64 = 1_000_000_000;
+    let week = 7 * 86_400;
+    let mut drives: Vec<String> = h.samples.iter().map(|s| key(&s.drive)).collect();
+    drives.sort();
+    drives.dedup();
+    let mut out = Vec::new();
+    for d in drives {
+        let pts: Vec<&Sample> = h.samples.iter().filter(|s| key(&s.drive) == d && s.t <= now).collect();
+        let Some(last) = pts.iter().max_by_key(|s| s.t) else { continue };
+        // il campione più recente di almeno 6 giorni fa (entro 10)
+        let Some(first) = pts.iter().filter(|s| s.t + week - 86_400 <= last.t && s.t + 10 * 86_400 >= last.t).max_by_key(|s| s.t) else { continue };
+        let change = first.free as i64 - last.free as i64; // spazio occupato in più
+        if change.abs() < GB {
+            continue;
+        }
+        let name = last.drive.trim_end_matches('\\').to_string();
+        let mut line = if change > 0 {
+            format!("{name} è cresciuto di {}", crate::suggest::human(change as u64))
+        } else {
+            format!("su {name} si sono liberati {}", crate::suggest::human((-change) as u64))
+        };
+        // la cartella che spiega la crescita, dalle ultime due analisi della settimana
+        if change > 0 {
+            if let Some(list) = h.snapshots.get(&d) {
+                let mut l: Vec<&Snapshot> = list.iter().filter(|s| s.t + 10 * 86_400 >= now).collect();
+                l.sort_by_key(|s| s.t);
+                if l.len() >= 2 {
+                    if let Some((p, delta)) = grown(l[0], l[l.len() - 1], (change / 4).max(GB / 2) as u64).into_iter().find(|(_, x)| *x > 0) {
+                        let folder = p.rsplit('\\').next().unwrap_or(&p).to_string();
+                        line.push_str(if delta * 10 >= change * 7 { ", quasi tutto in " } else { ", soprattutto in " });
+                        line.push_str(&folder);
+                    }
+                }
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Forecast {
     pub drive: String,
@@ -247,5 +290,27 @@ mod tests {
         let list = &h.snapshots["c:"];
         assert_eq!(list.len(), SNAPSHOTS_PER_ROOT);
         assert_eq!(list[0].t, 0, "tiene la più vecchia");
+    }
+
+    #[test]
+    fn weekly_summary_lines() {
+        let now = 1_800_000_000;
+        let d = 86_400;
+        let mut h = History::default();
+        h.samples.push(Sample { t: now - 7 * d, drive: "C:\\".into(), free: 40_000_000_000, total: 500_000_000_000 });
+        h.samples.push(Sample { t: now, drive: "C:\\".into(), free: 37_000_000_000, total: 500_000_000_000 });
+        h.samples.push(Sample { t: now - 7 * d, drive: "D:\\".into(), free: 400_000_000_000, total: 1_000_000_000_000 });
+        h.samples.push(Sample { t: now, drive: "D:\\".into(), free: 400_200_000_000, total: 1_000_000_000_000 });
+        let mut a = BTreeMap::new();
+        a.insert("".to_string(), 100_000_000_000u64);
+        a.insert("Users\\S\\Downloads".to_string(), 1_000_000_000u64);
+        let mut b = a.clone();
+        b.insert("".to_string(), 103_000_000_000);
+        b.insert("Users\\S\\Downloads".to_string(), 3_800_000_000);
+        h.snapshots.insert("c:".into(), vec![Snapshot { t: now - 6 * d, sizes: a }, Snapshot { t: now - d, sizes: b }]);
+        let s = weekly_summary(&h, now);
+        assert_eq!(s.len(), 1, "{s:?}"); // D: cambiato meno di 1 GB
+        assert!(s[0].starts_with("C: è cresciuto di 3.0 GB"), "{s:?}");
+        assert!(s[0].ends_with("in Downloads"), "{s:?}");
     }
 }

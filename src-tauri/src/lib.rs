@@ -818,6 +818,12 @@ async fn disk_health() -> Vec<spazio_core::health::DiskHealth> {
     tauri::async_runtime::spawn_blocking(spazio_core::health::check).await.unwrap_or_default()
 }
 
+/// Riassunto della settimana per Bit.
+#[tauri::command]
+fn weekly_summary(app: AppHandle) -> Vec<String> {
+    hist::weekly(&app)
+}
+
 /// Quanto spazio SpazioLibero ha liberato in tutto.
 #[tauri::command]
 fn freed_total(app: AppHandle) -> hist::Freed {
@@ -1289,6 +1295,7 @@ pub fn run() {
             compress_folder,
             compressed_folders,
             freed_total,
+            weekly_summary,
             archive_candidates,
             archive_run,
             catalog_search,

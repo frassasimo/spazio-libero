@@ -82,6 +82,15 @@ pub fn forecasts(app: &AppHandle) -> Vec<Forecast> {
     drives::list().iter().filter_map(|d| history::forecast(&h.samples, &d.path, t)).collect()
 }
 
+/// Riassunto della settimana: "C: è cresciuto di 3 GB, quasi tutto in Download".
+pub fn weekly(app: &AppHandle) -> Vec<String> {
+    let h = {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        load(app)
+    };
+    history::weekly_summary(&h, now())
+}
+
 /// Dischi da avvisare ("pieno tra meno di 2 settimane"), al massimo una volta a settimana.
 pub fn due_notices(app: &AppHandle) -> Vec<Forecast> {
     let list: Vec<Forecast> = forecasts(app).into_iter().filter(|f| f.days_left.map(|d| d <= 14.0).unwrap_or(false)).collect();
