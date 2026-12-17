@@ -300,3 +300,8 @@ body.simple:not(.showall) aside button[data-tab]:not([data-tab=panoramica]):not(
 .bot-acts .bot-act { margin-top: 0; }
 .bot-later { white-space: nowrap; background: none; border: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; padding: 2px 4px; text-decoration: underline; }
 .bot-later:hover { color: var(--text); }
+
+/* ---------- Cosa sta cambiando adesso (idea 20) ---------- */
+#activity { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; gap: 10px; align-items: center;
+  max-width: min(820px, 90vw); padding: 10px 14px; border-radius: 14px; background: #1c2547; border: 1px solid #fbbf2466; box-shadow: 0 10px 30px #0008; font-size: 13.5px; }
+#activity .bot-x { position: static; }

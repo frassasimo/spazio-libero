@@ -252,6 +252,23 @@ async function startScan(path: string) {
   } catch (e) { toast(String(e)); }
 }
 
+let isAdminCached = false;
+invoke<boolean>("is_admin").then((a) => (isAdminCached = a)).catch(() => {});
+
+// Cosa sta cambiando adesso (dopo un'analisi lampo): banner in alto
+listen<{ drive: string; bytes: number; seconds: number; folder: string }>("disk-activity", (e) => {
+  const a = e.payload;
+  let el = document.querySelector<HTMLElement>("#activity");
+  if (!el) { el = document.createElement("div"); el.id = "activity"; document.body.appendChild(el); }
+  const mins = Math.max(1, Math.round(a.seconds / 60));
+  el.innerHTML = `<span>⚡ Su <b>${esc(a.drive.replace(/\\$/, ""))}</b> qualcosa sta scrivendo: <b>+${human(a.bytes)}</b> negli ultimi ${mins} ${mins === 1 ? "minuto" : "minuti"}${a.folder ? `, soprattutto in <b>${esc(a.folder)}</b>` : ""}.</span>
+    <button class="btn" id="actre" style="white-space:nowrap">↻ Aggiorna l'analisi</button><button class="bot-x" id="actx" title="Chiudi">✕</button>`;
+  el.querySelector<HTMLButtonElement>("#actre")!.onclick = () => { el!.remove(); goTab("dischi"); startScan(a.drive); };
+  el.querySelector<HTMLButtonElement>("#actx")!.onclick = () => el!.remove();
+  clearTimeout((el as any).t);
+  (el as any).t = setTimeout(() => el?.remove(), 90_000);
+});
+
 function showScan() {
   view = { kind: "scan" };
   if (!scanning) return showHome();
@@ -265,6 +282,7 @@ function showScan() {
       <div class="loader ${used ? "" : "indet"}"><div style="width:${pct}%"></div></div>
       <div class="muted">${num(progress.files)} file trovati · ${human(progress.bytes)}${used ? ` di circa ${human(used)}` : ""}</div>
       <div class="toolbar" style="margin-top:16px"><button class="btn" id="back">← Tutti i dischi</button><button class="btn" id="stop">Annulla analisi</button></div>
+      ${d && d.file_system === "NTFS" && !isAdminCached ? `<div class="muted" style="margin-top:10px">⚡ Aprendo SpazioLibero come amministratore, i dischi NTFS si analizzano in pochi secondi leggendo il loro indice.</div>` : ""}
     </div>`;
   app.querySelector<HTMLButtonElement>("#stop")!.onclick = () => invoke("cancel_scan");
   app.querySelector<HTMLButtonElement>("#back")!.onclick = showHome;
@@ -283,10 +301,10 @@ listen<{ root: string; files: number; bytes: number }>("scan-progress", (e) => {
   if (bar) bar.style.width = pct + "%";
   if (m) m.textContent = `${num(progress.files)} file trovati · ${human(progress.bytes)}${used ? ` di circa ${human(used)}` : ""}`;
 });
-listen<{ root: string; size: number; files: number; seconds: number; cancelled: boolean }>("scan-done", async (e) => {
+listen<{ root: string; size: number; files: number; seconds: number; cancelled: boolean; fast?: boolean }>("scan-done", async (e) => {
   await refreshScans();
   if (e.payload.cancelled) { toast("Analisi annullata"); if (current === "dischi" && view.kind === "scan") showHome(); return; }
-  toast(`✓ Analisi di ${e.payload.root} completata: ${num(e.payload.files)} file, ${human(e.payload.size)} in ${e.payload.seconds.toFixed(1)} s`);
+  toast(`${e.payload.fast ? "⚡ Analisi lampo" : "✓ Analisi"} di ${e.payload.root} completata: ${num(e.payload.files)} file, ${human(e.payload.size)} in ${e.payload.seconds.toFixed(1)} s`);
   lastDir.delete(norm(e.payload.root));
   if (current === "dischi" && view.kind === "scan") { history.length = 0; showDir(e.payload.root, false); }
   else if (current === "dischi" && view.kind === "home") showHome();

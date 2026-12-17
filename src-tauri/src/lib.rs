@@ -88,7 +88,99 @@ struct DoneEvent {
     files: u64,
     seconds: f64,
     cancelled: bool,
+    /// Fatta con la scansione lampo (indice del disco).
+    fast: bool,
 }
+
+/// Prova la scansione lampo (disco NTFS intero, con l'amministratore); altrimenti quella normale.
+fn scan_best(root: &Path, progress: &scan::Progress) -> (scan::Node, bool) {
+    use spazio_core::fastscan;
+    let ntfs = drives::list().iter().any(|d| {
+        d.path.eq_ignore_ascii_case(&format!("{}\\", root.to_string_lossy().trim_end_matches(['\\', '/']))) && d.file_system.eq_ignore_ascii_case("NTFS")
+    });
+    if fastscan::is_volume_root(root) && ntfs && system::is_admin() {
+        match fastscan::scan(root, progress) {
+            Ok(t) => return (t, true),
+            Err(e) => {
+                eprintln!("scansione lampo non riuscita ({e}): uso quella normale");
+                progress.files.store(0, Ordering::Relaxed);
+                progress.bytes.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+    (scan::scan(root, progress), false)
+}
+
+// ---------- "Cosa sta cambiando adesso" (registro USN, idea 20) ----------
+static WATCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[derive(Clone, Serialize)]
+struct Activity {
+    drive: String,
+    /// Spazio occupato in più negli ultimi minuti.
+    bytes: u64,
+    seconds: u64,
+    /// Cartella dove si scrive di più ("" se non si sa).
+    folder: String,
+}
+
+/// Dopo una scansione lampo segue il disco: se in pochi minuti si riempie di oltre
+/// 500 MB lo dice, con la cartella dove si sta scrivendo.
+#[cfg(windows)]
+fn watch_drive(app: AppHandle, root: PathBuf) {
+    let key = root.to_string_lossy().to_uppercase();
+    {
+        let mut w = WATCHED.lock().unwrap();
+        if w.contains(&key) {
+            return;
+        }
+        w.push(key);
+    }
+    std::thread::spawn(move || {
+        const WINDOW: u64 = 180;
+        let Ok(mut watcher) = spazio_core::fastscan::Watcher::new(&root) else { return };
+        let mut free_hist: std::collections::VecDeque<(Instant, u64)> = Default::default();
+        let mut touched: std::collections::VecDeque<(Instant, PathBuf)> = Default::default();
+        let mut last_emit: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let now = Instant::now();
+            for p in watcher.poll() {
+                touched.retain(|(_, q)| q != &p);
+                touched.push_back((now, p));
+            }
+            while touched.front().is_some_and(|(t, _)| now.duration_since(*t).as_secs() > WINDOW) {
+                touched.pop_front();
+            }
+            if touched.len() > 20_000 {
+                touched.drain(..touched.len() - 20_000);
+            }
+            let Some(free) = drives::free_space(&root) else { continue };
+            free_hist.push_back((now, free));
+            while free_hist.front().is_some_and(|(t, _)| now.duration_since(*t).as_secs() > WINDOW) {
+                free_hist.pop_front();
+            }
+            let (t0, f0) = *free_hist.front().unwrap();
+            let grew = f0.saturating_sub(free);
+            let quiet = last_emit.is_none_or(|t| now.duration_since(t).as_secs() >= 30);
+            if grew >= 500_000_000 && quiet {
+                let sized: Vec<(String, u64)> = touched
+                    .iter()
+                    .filter_map(|(_, p)| std::fs::metadata(p).ok().map(|m| (p.to_string_lossy().into_owned(), m.len())))
+                    .collect();
+                let folder = spazio_core::fastscan::busiest(&sized, 4).into_iter().next().map(|(f, _)| f).unwrap_or_default();
+                let _ = app.emit(
+                    "disk-activity",
+                    Activity { drive: root.to_string_lossy().into_owned(), bytes: grew, seconds: now.duration_since(t0).as_secs().max(5), folder },
+                );
+                last_emit = Some(now);
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn watch_drive(_app: AppHandle, _root: PathBuf) {}
 
 #[tauri::command]
 fn list_drives() -> Vec<drives::Drive> {
@@ -132,7 +224,7 @@ fn start_scan(path: String, app: AppHandle, state: State<'_, AppState>) -> Resul
                 }
             });
         }
-        let tree = scan::scan(&root, &progress);
+        let (tree, fast) = scan_best(&root, &progress);
         done.store(true, Ordering::Relaxed);
         let cancelled = progress.cancel.load(Ordering::Relaxed);
         let seconds = start.elapsed().as_secs_f64();
@@ -142,7 +234,11 @@ fn start_scan(path: String, app: AppHandle, state: State<'_, AppState>) -> Resul
             files: tree.files,
             seconds,
             cancelled,
+            fast,
         };
+        if fast && !cancelled {
+            watch_drive(app.clone(), root.clone());
+        }
         {
             use tauri::Manager;
             let state = app.state::<AppState>();

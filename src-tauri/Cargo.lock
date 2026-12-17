@@ -2493,6 +2493,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntfs-reader"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb34a1cf0c0b3156733287e619769b4c82a03a53497594217ab66cc68d483404"
+dependencies = [
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3784,6 +3796,7 @@ dependencies = [
  "blake3",
  "image",
  "lz4_flex",
+ "ntfs-reader",
  "rayon",
  "serde",
  "serde_json",
