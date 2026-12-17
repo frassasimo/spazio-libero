@@ -51,6 +51,15 @@ jobs:
           else
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
+      # Impronta SHA-256 dell'installer: l'app la controlla prima di aggiornarsi.
+      - name: Impronta dell'installer
+        if: steps.ver.outputs.new == 'true'
+        shell: pwsh
+        run: |
+          Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            Set-Content -Path "$($_.FullName).sha256" -Value "$h  $($_.Name)" -NoNewline -Encoding ascii
+          }
       - name: Pubblica la versione
         if: steps.ver.outputs.new == 'true'
         uses: softprops/action-gh-release@v2
@@ -61,4 +70,5 @@ jobs:
           body_path: NOVITA.md
           files: |
             src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sha256
             src-tauri/target/release/bundle/msi/*.msi

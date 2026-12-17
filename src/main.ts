@@ -1080,7 +1080,7 @@ document.querySelectorAll<HTMLButtonElement>("aside button[data-tab]").forEach((
 showOverview();
 
 // ---------- aggiornamenti ----------
-type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number };
+type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number; checksum_url: string | null };
 async function checkUpdate(manual: boolean) {
   const box = document.querySelector<HTMLElement>("#update")!;
   const ver = document.querySelector<HTMLElement>("#version")!;
@@ -1093,7 +1093,7 @@ async function checkUpdate(manual: boolean) {
     const b = box.querySelector<HTMLButtonElement>("button")!;
     b.onclick = async () => {
       b.disabled = true; b.innerHTML = `<span class="ico">⏳</span><span class="lbl">Scarico ${human(u.size)}…</span>`;
-      try { await invoke("install_update", { url: u.url }); }
+      try { await invoke("install_update", { url: u.url, checksumUrl: u.checksum_url }); }
       catch (e) { toast(String(e)); b.disabled = false; b.innerHTML = `<span class="ico">⬆️</span><span class="lbl">Aggiorna alla ${esc(u.latest)}</span>`; }
     };
   } catch (e) {

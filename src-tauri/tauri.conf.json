@@ -30,6 +30,7 @@
   },
   "bundle": {
     "active": true,
+    "copyright": "© 2026 Simone (frassasimo). Tutti i diritti riservati.",
     "targets": [
       "nsis",
       "msi"
