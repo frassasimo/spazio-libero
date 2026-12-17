@@ -6,6 +6,7 @@ pub mod apps;
 pub mod category;
 pub mod cleaner;
 pub mod cloud;
+pub mod compress;
 pub mod disksize;
 pub mod drives;
 pub mod history;

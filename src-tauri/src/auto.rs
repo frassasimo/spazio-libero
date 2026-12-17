@@ -88,7 +88,9 @@ pub fn run_now(app: &AppHandle, notify_always: bool) -> u64 {
     let mut s = load(app);
     let env = Env::from_system();
     let freed: u64 = if s.auto_clean || notify_always {
-        auto_targets(&env).iter().map(|t| cleaner::clean(t).freed).sum()
+        auto_targets(&env).iter().map(|t| cleaner::clean(t).freed).sum::<u64>()
+            // giochi compressi che un aggiornamento ha "scompresso"
+            + crate::hist::recompress(app)
     } else {
         0
     };

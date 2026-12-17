@@ -422,6 +422,7 @@ function renderTrashBox(after: () => void) {
   const inOd = odRoots.length > 0 && [...selected].every((p) => odRoots.some((r) => norm(p) === norm(r) || norm(p).startsWith(norm(r) + "\\")));
   box.innerHTML = `<div class="actions-wrap">
       ${inOd ? `<button class="btn" id="odfree" title="Restano visibili e su OneDrive, ma non occupano spazio sul PC. Si riscaricano quando li apri (serve internet).">☁️ Lascia solo online (${n})</button>` : ""}
+      ${n === 1 && !inOd ? `<button class="btn" id="compress" title="Compressione di Windows: i file restano usabili come prima e occupano meno.">🗜️ Comprimi</button>` : ""}
       <button class="btn" id="move">➡️ Sposta su un altro disco (${n})</button>
       <button class="btn danger" id="trash">🗑️ Sposta nel Cestino (${n})</button>
     </div>`;
@@ -440,6 +441,10 @@ function renderTrashBox(after: () => void) {
     };
   };
   box.querySelector<HTMLButtonElement>("#move")!.onclick = () => openMovePanel(box, after);
+  box.querySelector<HTMLButtonElement>("#compress")?.addEventListener("click", () => {
+    const p = [...selected][0];
+    compressDialog(p, p.split(/[\\/]/).filter(Boolean).pop() ?? p, () => { selected.clear(); after(); });
+  });
   box.querySelector<HTMLButtonElement>("#odfree")?.addEventListener("click", async () => {
     const out = await invoke<DeleteOutcome[]>("onedrive_free", { paths: [...selected] });
     const ok = out.filter((o) => o.ok).length, bad = out.filter((o) => !o.ok);
@@ -770,6 +775,7 @@ async function showPrograms(reload = false) {
   const now = Date.now() / 1000;
   const unused = programs.filter((p) => p.last_used > 0 && now - p.last_used > 180 * DAY);
   if (!drives.length) drives = await invoke<Drive[]>("list_drives");
+  await loadCompressed();
   const driveOf = (p: Program) => drives.find((d) => norm(d.path) === norm(p.drive));
   const usedDrives = [...new Set(programs.map((p) => p.drive).filter(Boolean))].sort();
   let list = programs.filter((p) => (!progFilter || (p.name + " " + p.publisher).toLowerCase().includes(progFilter.toLowerCase())) && (!progDrive || p.drive === progDrive));
@@ -794,7 +800,8 @@ async function showPrograms(reload = false) {
           <div class="muted">${p.drive ? `<span class="dbadge ${driveOf(p)?.media ?? ""}">${driveOf(p)?.media === "hdd" ? "🖴" : driveOf(p)?.kind === "removable" || driveOf(p)?.media === "usb" ? "🔌" : "💽"} ${esc(p.drive.replace(/\\$/, ""))}${mediaLabel(driveOf(p)) ? " · " + mediaLabel(driveOf(p)) : ""}</span> ` : ""}${esc(p.publisher || "Editore sconosciuto")}${p.installed ? ` · installato il ${date(p.installed)}` : ""}${p.last_used ? ` · <span style="color:${old ? "var(--amber)" : "inherit"}">usato ${ago(p.last_used)}</span>` : ""}</div>
           <div class="share" style="height:4px;background:#0b1020;border-radius:99px;margin-top:6px;max-width:320px"><div style="height:100%;border-radius:99px;width:${(p.size / max) * 100}%;background:linear-gradient(90deg,#60a5fa,#a78bfa)"></div></div></div>
         <div class="num">${p.size ? human(p.size) : `<span class="muted">?</span>`}</div>
-        ${p.can_uninstall ? `<button class="btn" data-un="${esc(p.id)}" data-name="${esc(p.name)}">🗑️ Disinstalla</button>` : `<span class="muted" style="width:110px">—</span>`}
+        <div class="btns">${p.location && p.size > 500e6 ? `<button class="btn" data-zip="${esc(p.location)}" data-name="${esc(p.name)}" title="Compressione di Windows: il programma funziona come prima e occupa meno.">${isCompressed(p.location) ? "🗜️ Compresso" : "🗜️ Comprimi"}</button>` : ""}
+        ${p.can_uninstall ? `<button class="btn" data-un="${esc(p.id)}" data-name="${esc(p.name)}">🗑️ Disinstalla</button>` : `<span class="muted" style="width:110px">—</span>`}</div>
       </div>`;
     }).join("")}</div>
     <div class="muted">Le app del Microsoft Store si gestiscono da Impostazioni › App.</div>`;
@@ -806,6 +813,7 @@ async function showPrograms(reload = false) {
   const q = app.querySelector<HTMLInputElement>("#q")!;
   q.oninput = () => { progFilter = q.value; clearTimeout((q as any).t); (q as any).t = setTimeout(() => { showPrograms(); const n = app.querySelector<HTMLInputElement>("#q")!; n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
   app.querySelector<HTMLButtonElement>("#reload")!.onclick = () => showPrograms(true);
+  app.querySelectorAll<HTMLButtonElement>("[data-zip]").forEach((b) => (b.onclick = () => compressDialog(b.dataset.zip!, b.dataset.name!, () => showPrograms(true))));
   app.querySelectorAll<HTMLButtonElement>("[data-un]").forEach((b) => {
     b.onclick = () => {
       const cell = b.parentElement!;
@@ -824,6 +832,59 @@ async function showPrograms(reload = false) {
   });
 }
 
+// ---------- Comprimi invece di cancellare ----------
+type CompressInfo = { size: number; on_disk: number; after: number; direct_storage: boolean; blocked: string; ours: boolean };
+type CompressStatus = { size: number; on_disk: number; files: number; plain: number };
+let compressedList: string[] | null = null;
+async function loadCompressed(): Promise<string[]> {
+  if (!compressedList) compressedList = await invoke<string[]>("compressed_folders").catch(() => []);
+  return compressedList;
+}
+const isCompressed = (p: string) => (compressedList ?? []).some((c) => norm(c) === norm(p));
+
+/** Stima, conferma e compressione (o decompressione) di una cartella. */
+function compressDialog(path: string, name: string, after: () => void) {
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.innerHTML = `<div class="scanbox" style="min-width:440px"><div class="bignum" style="font-size:30px;white-space:nowrap">🗜️</div><div class="loader indet"><div></div></div><div class="muted">Stimo quanto si può comprimere «${esc(name)}»…</div></div>`;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  invoke<CompressInfo>("compress_estimate", { path }).then((c) => {
+    const saving = Math.max(0, c.on_disk - c.after);
+    const small = saving < 200e6 || saving < c.on_disk * 0.05;
+    overlay.innerHTML = `<div class="scanbox" style="max-width:540px;text-align:left">
+      <h3 style="margin-top:0">🗜️ Comprimi «${esc(name)}»</h3>
+      <div class="muted" style="overflow-wrap:anywhere">${esc(path)}</div>
+      <div class="hero" style="margin:12px 0"><div><div class="muted">Ora occupa</div><div class="bignum" style="font-size:30px;white-space:nowrap">${human(c.on_disk)}</div></div>
+        ${c.blocked ? "" : `<div style="margin-left:22px"><div class="muted">Compressa, circa</div><div class="bignum" style="font-size:30px;white-space:nowrap;color:var(--green, #4ade80)">${human(c.after)}</div></div>
+        <div style="margin-left:22px"><div class="muted">Liberi</div><div class="bignum" style="font-size:30px;white-space:nowrap">${human(saving)}</div></div>`}</div>
+      ${c.blocked ? `<div style="color:var(--amber)">${esc(c.blocked)}</div>`
+        : `<ul class="muted" style="margin:0 0 0 18px;padding:0;line-height:1.6">
+          <li>I file restano usabili come prima: Windows li decomprime al volo.</li>
+          <li>Ci vuole qualche minuto e il PC lavora un po' di più mentre comprimo. Chiudi il gioco o il programma.</li>
+          <li>Se un gioco non riesce più ad aggiornarsi, torna qui e premi «Decomprimi».</li>
+          <li>La pulizia automatica ricomprime da sola i file nuovi dopo gli aggiornamenti.</li>
+          ${small ? `<li style="color:var(--amber)">Il guadagno è piccolo: questi file sono già compressi di loro.</li>` : ""}</ul>`}
+      <div class="muted" style="margin-top:8px">La stima legge un campione dei file: il risultato vero può cambiare un po'.</div>
+      <div class="actions" style="margin-top:16px;justify-content:flex-end">
+        ${c.ours ? `<button class="btn" id="un">Decomprimi</button>` : ""}<button class="btn" id="no">${c.blocked ? "Chiudi" : "Annulla"}</button>
+        ${c.blocked ? "" : `<button class="btn primary" id="yes">Comprimi</button>`}</div></div>`;
+    overlay.querySelector<HTMLButtonElement>("#no")!.onclick = close;
+    const run = async (on: boolean) => {
+      overlay.innerHTML = `<div class="scanbox" style="min-width:440px"><div class="bignum" style="font-size:30px;white-space:nowrap">🗜️</div><div class="loader indet"><div></div></div><div class="muted">${on ? "Comprimo" : "Decomprimo"} «${esc(name)}»… può volerci qualche minuto.</div></div>`;
+      try {
+        const s = await invoke<CompressStatus>("compress_folder", { path, on });
+        compressedList = null;
+        toast(on ? `✓ «${name}» compressa: ora occupa ${human(s.on_disk)} (liberati ${human(Math.max(0, c.on_disk - s.on_disk))}).` : `✓ «${name}» decompressa: ora occupa ${human(s.on_disk)}.`);
+      } catch (e) { toast(String(e)); }
+      close();
+      after();
+    };
+    overlay.querySelector<HTMLButtonElement>("#yes")?.addEventListener("click", () => run(true));
+    overlay.querySelector<HTMLButtonElement>("#un")?.addEventListener("click", () => run(false));
+  }).catch((e) => { toast(String(e)); close(); });
+}
+
 // ---------- Giochi ----------
 type Game = { launcher: "steam" | "epic"; id: string; name: string; path: string; size: number; drive: string; last_played: number; played_source: string; shader_bytes: number };
 let games: Game[] | null = null;
@@ -837,6 +898,7 @@ async function showGames(reload = false) {
     if (current !== "giochi") return;
   }
   if (!drives.length) drives = await invoke<Drive[]>("list_drives");
+  await loadCompressed();
   if (!games.length) {
     app.innerHTML = `${head}<div class="scanbox"><div class="bignum">🎮</div><div class="muted">Non ho trovato giochi di Steam o Epic su questo PC.</div></div>`;
     return;
@@ -870,7 +932,7 @@ async function showGames(reload = false) {
           ${ssdHint ? `<div class="muted" style="color:var(--amber)">Non ci giochi da mesi ed è sull'SSD: puoi spostarlo su ${esc(hdd!.path.replace(/\\$/, ""))} (disco meccanico) dal launcher.</div>` : ""}
           <div class="share" style="height:4px;background:#0b1020;border-radius:99px;margin-top:6px;max-width:320px"><div style="height:100%;border-radius:99px;width:${(g.size / max) * 100}%;background:linear-gradient(90deg,#60a5fa,#a78bfa)"></div></div></div>
         <div class="num">${human(g.size)}</div>
-        <div class="btns"><button class="btn" data-g="${esc(g.id)}" data-l="${g.launcher}" data-a="move">${g.launcher === "steam" ? "Sposta…" : "Apri Epic"}</button>
+        <div class="btns"><button class="btn" data-zip="${esc(g.path)}" data-name="${esc(g.name)}" title="Compressione di Windows: il gioco resta giocabile e occupa meno.">${isCompressed(g.path) ? "🗜️ Compresso" : "🗜️ Comprimi"}</button><button class="btn" data-g="${esc(g.id)}" data-l="${g.launcher}" data-a="move">${g.launcher === "steam" ? "Sposta…" : "Apri Epic"}</button>
           ${g.launcher === "steam" ? `<button class="btn" data-g="${esc(g.id)}" data-l="steam" data-a="uninstall">🗑️ Disinstalla</button>` : ""}</div>
       </div>`;
     }).join("")}</div>
@@ -886,6 +948,7 @@ async function showGames(reload = false) {
     toast(`✓ Cache shader pulite: ${human(freed)}. I giochi le ricreano al primo avvio.` + (blocked ? ` ${blocked}` : ""));
     showGames(true);
   });
+  app.querySelectorAll<HTMLButtonElement>("[data-zip]").forEach((b) => (b.onclick = () => compressDialog(b.dataset.zip!, b.dataset.name!, () => showGames(true))));
   app.querySelectorAll<HTMLButtonElement>("[data-g]").forEach((b) => {
     b.onclick = () => {
       const go = () => invoke("open_game_launcher", { launcher: b.dataset.l, id: b.dataset.g, action: b.dataset.a }).catch((e) => toast(String(e)));

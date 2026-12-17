@@ -147,3 +147,51 @@ pub fn purge_expired(app: &AppHandle) -> u64 {
     spazio_core::undo::save(&p, &keep);
     freed
 }
+
+// ---------- Cartelle compresse (idea 13) ----------
+
+fn compress_path(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_config_dir().ok()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("compressi.json"))
+}
+
+pub fn compressed(app: &AppHandle) -> Vec<spazio_core::compress::Entry> {
+    compress_path(app).map(|p| spazio_core::compress::load(&p)).unwrap_or_default()
+}
+
+/// Annota (true) o toglie (false) una cartella compressa da SpazioLibero.
+pub fn compressed_set(app: &AppHandle, path: &str, on: bool) {
+    let Some(p) = compress_path(app) else { return };
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut l = spazio_core::compress::load(&p);
+    if on {
+        spazio_core::compress::remember(&mut l, path, now());
+    } else {
+        spazio_core::compress::forget(&mut l, path);
+    }
+    spazio_core::compress::save(&p, &l);
+}
+
+/// Ricomprime le cartelle che un aggiornamento ha riempito di file nuovi non compressi.
+/// Restituisce lo spazio recuperato.
+pub fn recompress(app: &AppHandle) -> u64 {
+    use spazio_core::compress;
+    let mut freed = 0;
+    for e in compressed(app) {
+        let dir = Path::new(&e.path);
+        if !dir.is_dir() {
+            compressed_set(app, &e.path, false); // gioco disinstallato
+            continue;
+        }
+        let before = compress::status(dir);
+        if before.plain < compress::RECOMPRESS_MIN || compress::has_direct_storage(dir) {
+            continue;
+        }
+        if compress::compress(dir).is_ok() {
+            freed += before.on_disk.saturating_sub(compress::status(dir).on_disk);
+            compressed_set(app, &e.path, true);
+        }
+    }
+    freed
+}

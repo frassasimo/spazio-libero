@@ -521,6 +521,63 @@ fn open_game_launcher(launcher: String, id: String, action: String) -> Result<()
     std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Stima della compressione di una cartella, con il motivo se non si può fare.
+#[derive(Serialize)]
+struct CompressInfo {
+    #[serde(flatten)]
+    estimate: spazio_core::compress::Estimate,
+    blocked: String,
+    /// Già compressa da SpazioLibero.
+    ours: bool,
+}
+
+fn compress_check(path: &Path) -> Result<(), String> {
+    let fs_name = drives::list()
+        .into_iter()
+        .find(|d| spazio_core::safety::is_under(path, Path::new(&d.path)))
+        .map(|d| d.file_system)
+        .unwrap_or_default();
+    let env = Env::from_system();
+    spazio_core::compress::check(path, &fs_name, env.windir.as_deref(), &spazio_core::onedrive::roots())
+}
+
+#[tauri::command]
+async fn compress_estimate(path: String, app: AppHandle) -> CompressInfo {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        let blocked = compress_check(&p).err().unwrap_or_default();
+        let estimate = spazio_core::compress::estimate(&p);
+        let ours = hist::compressed(&app).iter().any(|e| e.path.eq_ignore_ascii_case(&path));
+        CompressInfo { estimate, blocked, ours }
+    })
+    .await
+    .unwrap_or(CompressInfo { estimate: Default::default(), blocked: "Errore".into(), ours: false })
+}
+
+/// Comprime (on = true) o decomprime una cartella. Restituisce lo stato dopo.
+#[tauri::command]
+async fn compress_folder(path: String, on: bool, app: AppHandle) -> Result<spazio_core::compress::Status, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        if on {
+            compress_check(&p)?;
+            spazio_core::compress::compress(&p)?;
+        } else {
+            spazio_core::compress::decompress(&p)?;
+        }
+        hist::compressed_set(&app, &path, on);
+        Ok(spazio_core::compress::status(&p))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Cartelle compresse da SpazioLibero.
+#[tauri::command]
+fn compressed_folders(app: AppHandle) -> Vec<String> {
+    hist::compressed(&app).into_iter().map(|e| e.path).collect()
+}
+
 /// Avvia il disinstallatore ufficiale del programma (chiede conferma lui stesso).
 #[tauri::command]
 fn uninstall_program(id: String) -> Result<(), String> {
@@ -926,6 +983,9 @@ pub fn run() {
             relaunch_as_admin,
             uninstall_program,
             list_games,
+            compress_estimate,
+            compress_folder,
+            compressed_folders,
             open_game_launcher,
             auto::get_settings,
             auto::set_settings,

@@ -10,6 +10,9 @@ use std::path::Path;
 
 pub const COMPRESSED: u32 = 0x0000_0800;
 pub const SPARSE: u32 = 0x0000_0200;
+/// I file compressi con «compact /EXE» (e i file di sistema CompactOS) sono
+/// "reparse point" senza l'attributo COMPRESSED: anche per loro serve la dimensione compressa.
+pub const REPARSE: u32 = 0x0000_0400;
 
 /// Arrotonda al cluster intero: un file di 1 byte occupa un cluster.
 pub fn round_up(bytes: u64, cluster: u64) -> u64 {
@@ -21,7 +24,7 @@ pub fn round_up(bytes: u64, cluster: u64) -> u64 {
 
 /// true se conviene chiedere a Windows la dimensione compressa.
 pub fn needs_compressed_size(attrs: u32) -> bool {
-    attrs & (COMPRESSED | SPARSE) != 0
+    attrs & (COMPRESSED | SPARSE | REPARSE) != 0
 }
 
 #[cfg(windows)]
@@ -133,6 +136,7 @@ mod tests {
     fn compressed_flags() {
         assert!(needs_compressed_size(COMPRESSED | 0x20));
         assert!(needs_compressed_size(SPARSE));
+        assert!(needs_compressed_size(REPARSE | 0x20));
         assert!(!needs_compressed_size(0x20));
     }
 }
