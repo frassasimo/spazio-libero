@@ -243,6 +243,7 @@ async function showDir(dir: string, push = true) {
   lastDir.set(norm(root), dir);
 
   const total = items.reduce((a, i) => a + i.on_disk, 0);
+  const filesTotal = items.reduce((a, i) => a + i.size, 0);
   const cloudTotal = items.reduce((a, i) => a + i.cloud_bytes, 0);
   // Per tipo di file in tutta la cartella (sottocartelle comprese)
   const cats = await invoke<[string, number][]>("dir_categories", { path: dir }).catch(() => [] as [string, number][]);
@@ -253,7 +254,7 @@ async function showDir(dir: string, push = true) {
       <button class="btn" id="home">💽 Tutti i dischi</button>
       <span style="width:6px"></span>${crumbs(root, dir)}
     </div>
-    <div class="summary"><span class="bignum">${human(total)}</span><span class="muted">sul disco · ${num(items.length)} elementi · dal più pesante${cloudTotal ? ` · ☁️ ${human(cloudTotal)} solo su OneDrive` : ""}</span>
+    <div class="summary"><span class="bignum">${human(total)}</span><span class="muted" title="Occupa sul disco: lo spazio che si libera davvero. Dimensione dei file: quanto pesano i file, come li vede Esplora file.">occupa sul disco${Math.abs(filesTotal - total) > 1e6 ? ` · ${human(filesTotal)} di file` : ""} · ${num(items.length)} elementi · dal più pesante${cloudTotal ? ` · ☁️ ${human(cloudTotal)} solo su OneDrive` : ""}</span>
       <span style="flex:1"></span><span id="trashbox"></span></div>
     <div class="catbar">${cats.map(([c, v]) => `<div title="${cat(c).label}: ${human(v)}" style="width:${(v / Math.max(total, 1)) * 100}%;background:${cat(c).color}"></div>`).join("")}</div>
     <div class="muted" style="margin:-2px 0 6px">Di cosa è fatto questo spazio:</div>
@@ -266,7 +267,7 @@ async function showDir(dir: string, push = true) {
         <div class="ic" style="background:${c.color}22;box-shadow:inset 0 0 0 1px ${c.color}44">${i.unreadable ? "🔒" : c.ic}${i.cloud_bytes ? `<span class="cloud" title="${allCloud ? "Solo su OneDrive: non occupa spazio su questo disco" : `${human(i.cloud_bytes)} sono solo su OneDrive`}">☁️</span>` : ""}</div>
         <div class="nm">${esc(i.name)}</div>
         <div class="sz">${human(i.on_disk)}</div>
-        ${i.cloud_bytes ? `<div class="pc cloudtxt">${allCloud ? "solo su OneDrive" : `${human(i.cloud_bytes)} solo online`}</div>` : ""}
+        ${sizeNote(i, allCloud)}
         <div class="pc">${(i.share * 100).toFixed(1)}%${i.is_dir ? ` · ${num(i.files)} file` : ` · ${date(i.modified)}`}</div>
         <div class="share"><div style="width:${Math.max(i.share * 100, 1)}%;background:${c.color}"></div></div>
       </div>`;
@@ -287,6 +288,16 @@ async function showDir(dir: string, push = true) {
     if (t.dataset.dir === "true") t.onclick = () => showDir(t.dataset.path!);
   });
   renderTrashBox(() => showDir(dir, false));
+}
+
+/** Seconda riga della tessera: quando lo spazio sul disco è diverso dalla dimensione dei file. */
+function sizeNote(i: Item, allCloud: boolean): string {
+  if (allCloud) return `<div class="pc cloudtxt" title="${human(i.size)} di file, tutti solo su OneDrive">solo su OneDrive · ${human(i.size)}</div>`;
+  const diff = Math.abs(i.size - i.on_disk);
+  const differs = diff > 1e6 && diff > i.size * 0.05;
+  if (!differs && !i.cloud_bytes) return "";
+  const why = i.cloud_bytes ? `${human(i.cloud_bytes)} solo su OneDrive` : i.on_disk < i.size ? "compressi o con più nomi" : "spazio a blocchi interi";
+  return `<div class="pc ${i.cloud_bytes ? "cloudtxt" : ""}" title="Dimensione dei file: ${human(i.size)}. Sul disco: ${human(i.on_disk)} (${why}).">${i.cloud_bytes ? `${human(i.cloud_bytes)} solo online` : `${human(i.size)} di file`}</div>`;
 }
 
 function toggle(path: string, on: boolean) {

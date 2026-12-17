@@ -5,6 +5,7 @@ pub mod advisor;
 pub mod category;
 pub mod cleaner;
 pub mod cloud;
+pub mod disksize;
 pub mod drives;
 pub mod folders;
 pub mod mover;

@@ -5,6 +5,8 @@ use rayon::prelude::*;
 use serde::Serialize;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::collections::HashSet;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
@@ -49,16 +51,76 @@ fn mtime_secs(md: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
+/// Come misurare lo spazio sul disco.
+#[derive(Debug, Clone, Default)]
+pub struct ScanOptions {
+    /// Dimensione del cluster (1 = nessun arrotondamento).
+    pub cluster: u64,
+    /// Cartelle dove contare una volta sola i file con più nomi
+    /// (collegamenti fisici). Di solito solo C:\Windows.
+    pub link_dirs: Vec<PathBuf>,
+}
+
+impl ScanOptions {
+    /// Impostazioni giuste per il disco che contiene `root`.
+    pub fn for_root(root: &Path) -> Self {
+        let windir = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).map(PathBuf::from);
+        ScanOptions { cluster: crate::disksize::cluster_size(root), link_dirs: windir.into_iter().collect() }
+    }
+}
+
+struct Ctx<'a> {
+    progress: &'a Progress,
+    opts: &'a ScanOptions,
+    /// File con più nomi già contati (disco, numero del file).
+    seen_links: Mutex<HashSet<(u32, u64)>>,
+}
+
 /// Scansiona `root` e restituisce l'albero completo.
 /// I collegamenti simbolici e le giunzioni non vengono seguiti, per evitare
 /// cicli e per non contare due volte lo stesso spazio.
 pub fn scan(root: &Path, progress: &Progress) -> Node {
-    let name = root.to_string_lossy().into_owned().into_boxed_str();
-    let modified = fs::metadata(root).map(|m| mtime_secs(&m)).unwrap_or(0);
-    scan_dir(root, name, modified, progress)
+    scan_with(root, progress, &ScanOptions::for_root(root))
 }
 
-fn scan_dir(path: &Path, name: Box<str>, modified: u64, progress: &Progress) -> Node {
+pub fn scan_with(root: &Path, progress: &Progress, opts: &ScanOptions) -> Node {
+    let name = root.to_string_lossy().into_owned().into_boxed_str();
+    let modified = fs::metadata(root).map(|m| mtime_secs(&m)).unwrap_or(0);
+    let ctx = Ctx { progress, opts, seen_links: Mutex::new(HashSet::new()) };
+    let in_links = in_link_dir(root, opts);
+    scan_dir(root, name, modified, in_links, &ctx)
+}
+
+fn in_link_dir(p: &Path, opts: &ScanOptions) -> bool {
+    opts.link_dirs.iter().any(|d| crate::safety::is_under(p, d))
+}
+
+/// Spazio sul disco di un file. Restituisce (sul disco, solo nel cloud).
+fn file_disk_size(path: &Path, md: &fs::Metadata, in_links: bool, ctx: &Ctx) -> (u64, bool) {
+    let size = md.len();
+    // Gli attributi arrivano con l'elenco della cartella: il file non viene aperto.
+    let attrs = attrs_of(md);
+    if is_cloud_only(attrs) {
+        return (0, true);
+    }
+    let mut physical = size;
+    if crate::disksize::needs_compressed_size(attrs) {
+        if let Some(c) = crate::disksize::compressed_size(path) {
+            physical = c.min(size);
+        }
+    }
+    if in_links {
+        if let Some((key, links)) = crate::disksize::link_info(path) {
+            if links > 1 && !ctx.seen_links.lock().unwrap().insert(key) {
+                return (0, false); // già contato con un altro nome
+            }
+        }
+    }
+    (crate::disksize::round_up(physical, ctx.opts.cluster), false)
+}
+
+fn scan_dir(path: &Path, name: Box<str>, modified: u64, in_links: bool, ctx: &Ctx) -> Node {
+    let progress = ctx.progress;
     let mut node = Node {
         name,
         size: 0,
@@ -93,9 +155,7 @@ fn scan_dir(path: &Path, name: Box<str>, modified: u64, progress: &Progress) -> 
             subdirs.push((entry.path(), name, mtime_secs(&md)));
         } else if ft.is_file() {
             let size = md.len();
-            // Gli attributi arrivano con l'elenco della cartella: il file non viene aperto.
-            let cloud = is_cloud_only(attrs_of(&md));
-            let on_disk = if cloud { 0 } else { size };
+            let (on_disk, cloud) = file_disk_size(&entry.path(), &md, in_links, ctx);
             let cloud_bytes = if cloud { size } else { 0 };
             progress.files.fetch_add(1, Ordering::Relaxed);
             progress.bytes.fetch_add(on_disk, Ordering::Relaxed);
@@ -119,7 +179,10 @@ fn scan_dir(path: &Path, name: Box<str>, modified: u64, progress: &Progress) -> 
 
     let dirs: Vec<Node> = subdirs
         .into_par_iter()
-        .map(|(p, n, m)| scan_dir(&p, n, m, progress))
+        .map(|(p, n, m)| {
+            let links = in_links || in_link_dir(&p, ctx.opts);
+            scan_dir(&p, n, m, links, ctx)
+        })
         .collect();
     for d in dirs {
         node.size += d.size;
@@ -419,6 +482,32 @@ mod tests {
         assert_eq!(items[0].name, "Video");
         assert_eq!((items[1].size, items[1].on_disk, items[1].cloud_bytes), (5000, 1000, 4000));
         assert!((items[0].share - 0.75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rounds_to_clusters() {
+        let t = tempfile::tempdir().unwrap();
+        write(&t.path().join("a.txt"), 10);
+        write(&t.path().join("b.bin"), 5000);
+        let o = ScanOptions { cluster: 4096, link_dirs: vec![] };
+        let tree = scan_with(t.path(), &Progress::default(), &o);
+        assert_eq!(tree.size, 5010);
+        assert_eq!(tree.on_disk, 4096 + 8192);
+    }
+
+    #[test]
+    fn hard_links_counted_once_only_in_link_dirs() {
+        let t = tempfile::tempdir().unwrap();
+        write(&t.path().join("Windows/WinSxS/x.dll"), 3000);
+        fs::create_dir_all(t.path().join("Windows/System32")).unwrap();
+        fs::hard_link(t.path().join("Windows/WinSxS/x.dll"), t.path().join("Windows/System32/x.dll")).unwrap();
+        let p = Progress::default();
+        let o = ScanOptions { cluster: 1, link_dirs: vec![t.path().join("Windows")] };
+        let tree = scan_with(t.path(), &p, &o);
+        assert_eq!((tree.size, tree.on_disk), (6000, 3000));
+        // Fuori dalle cartelle indicate si conta come prima (nessuna apertura in più).
+        let o = ScanOptions { cluster: 1, link_dirs: vec![] };
+        assert_eq!(scan_with(t.path(), &p, &o).on_disk, 6000);
     }
 
     #[test]
