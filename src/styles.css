@@ -255,3 +255,4 @@ main { padding-bottom: 110px; }
 .grewlist a { display: flex; justify-content: space-between; gap: 16px; color: var(--text); text-decoration: none; padding: 4px 8px; border-radius: 8px; }
 .grewlist a:hover { background: #1b2647; }
 .grewlist b { color: #fbbf24; white-space: nowrap; }
+.ours { font-size: 12px; font-weight: 500; color: var(--sky); background: #7dd3fc1a; border: 1px solid #7dd3fc44; border-radius: 99px; padding: 1px 8px; margin-left: 6px; }

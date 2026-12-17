@@ -8,7 +8,7 @@ const mediaLabel = (d?: Drive) => (d ? MEDIA[d.media] || (d.kind === "removable"
 type Item = { name: string; path: string; size: number; on_disk: number; cloud_bytes: number; is_dir: boolean; modified: number; files: number; category: string; share: number; unreadable: boolean };
 type ScanInfo = { root: string; size: number; files: number };
 type CacheReport = { id: string; name: string; description: string; safety: "safe" | "caution"; needs_admin: boolean; close_app: string | null; size: number; files: number; found: boolean };
-type CleanResult = { id: string; freed: number; deleted_files: number; skipped_files: number };
+type CleanResult = { id: string; freed: number; deleted_files: number; skipped_files: number; in_bin: number };
 type Suggestion = { kind: string; path: string; size: number; modified: number; category: string; reason: string; group: number | null };
 type DeleteOutcome = { path: string; ok: boolean; message: string };
 
@@ -536,7 +536,7 @@ async function showCleaner() {
   app.innerHTML = `<h2>Pulisci file inutili</h2><div class="sub">File temporanei e copie di riserva dei programmi (cache). Si eliminano senza problemi: i programmi li ricreano quando servono.</div>
     <div class="hero"><div><div class="muted">Puoi liberare fino a</div><div class="bignum">${human(total)}</div></div>
       <span style="flex:1"></span><button class="btn primary" id="clean">🧹 Pulisci ora</button><button class="btn" id="remeasure">↻ Ricalcola</button></div>
-    <div class="muted" style="margin-bottom:10px"><span class="dot safe" style="display:inline-block"></span> sicuro da eliminare &nbsp; <span class="dot caution" style="display:inline-block"></span> sicuro, ma leggi l'effetto</div>
+    <div class="muted" style="margin-bottom:10px"><span class="dot safe" style="display:inline-block"></span> sicuro da eliminare &nbsp; <span class="dot caution" style="display:inline-block"></span> sicuro, ma leggi l'effetto: va nel Cestino e per 7 giorni puoi rimetterlo a posto</div>
     <div class="list">${reports.map((r) => `<label class="row">
       <input type="checkbox" data-id="${r.id}" ${r.safety === "safe" && r.size > 0 ? "checked" : ""} ${r.size === 0 ? "disabled" : ""}>
       <span class="dot ${r.safety}"></span>
@@ -553,8 +553,9 @@ async function showCleaner() {
     app.querySelector<HTMLButtonElement>("#clean")!.disabled = true;
     const res = await invoke<CleanResult[]>("clean_caches", { ids });
     const freed = res.reduce((a, r) => a + r.freed, 0);
+    const inBin = res.reduce((a, r) => a + (r.in_bin ?? 0), 0);
     const skipped = res.reduce((a, r) => a + r.skipped_files, 0);
-    toast(`✓ Liberati ${human(freed)}.` + (skipped ? ` ${num(skipped)} file saltati perché in uso o protetti.` : ""));
+    toast(`✓ Liberati ${human(freed)}.` + (inBin ? ` ${human(inBin)} sono nel Cestino: per 7 giorni puoi rimetterli a posto, poi si svuotano da soli.` : "") + (skipped ? ` ${num(skipped)} file saltati perché in uso o protetti.` : ""));
     showCleaner();
   };
 }
@@ -742,7 +743,7 @@ async function showSettings() {
 }
 
 // ---------- Cestino ----------
-type Trashed = { id: string; name: string; original_path: string; size: number; deleted: number; is_dir: boolean };
+type Trashed = { id: string; name: string; original_path: string; size: number; deleted: number; is_dir: boolean; ours: string | null; expires: number };
 let binFilter = "";
 const binSel = new Set<string>();
 async function showBin() {
@@ -751,16 +752,21 @@ async function showBin() {
   if (current !== "cestino") return;
   for (const id of [...binSel]) if (!items.some((i) => i.id === id)) binSel.delete(id);
   const total = items.reduce((a, i) => a + i.size, 0);
+  const ours = items.filter((i) => i.ours);
+  const oursTotal = ours.reduce((a, i) => a + i.size, 0);
+  const daysLeft = (t: number) => Math.max(0, Math.ceil((t - Date.now() / 1000) / 86400));
   const list = items.filter((i) => !binFilter || (i.name + " " + i.original_path).toLowerCase().includes(binFilter.toLowerCase()));
   app.innerHTML = `<h2>Cestino</h2><div class="sub">I file che hai eliminato. Puoi rimetterli dov'erano o eliminarli per sempre per liberare spazio.</div>
     <div class="hero"><div><div class="muted">${num(items.length)} ${items.length === 1 ? "elemento" : "elementi"} nel Cestino</div><div class="bignum">${human(total)}</div></div>
+      ${ours.length ? `<div style="margin-left:24px"><div class="muted">Messi da SpazioLibero (Annulla per 7 giorni)</div><div class="bignum" style="color:var(--sky)">${human(oursTotal)}</div></div>` : ""}
       <span style="flex:1"></span>${items.length ? `<span id="emptybox"><button class="btn danger" id="empty">🔥 Svuota tutto</button></span>` : ""}</div>
+    ${ours.length ? `<div class="muted" style="margin:-6px 0 12px">♻️ Le pulizie mettono qui le voci gialle: puoi rimetterle a posto fino a quando si svuotano da sole. Lo spazio si libera quando escono dal Cestino: se ti serve subito, selezionale e premi «Elimina per sempre».</div>` : ""}
     ${items.length ? `<div class="toolbar"><input type="text" id="bq" placeholder="🔎 Cerca nel Cestino…" value="${esc(binFilter)}" size="30">
       <span style="flex:1"></span><span id="binactions"></span></div>` : `<p>Il Cestino è vuoto 👍</p>`}
     <div class="list">${list.map((i) => `<label class="row">
       <input type="checkbox" data-id="${esc(i.id)}" ${binSel.has(i.id) ? "checked" : ""}>
       <span style="font-size:20px">${i.is_dir ? "📁" : cat(catOf(i.name)).ic}</span>
-      <div class="main"><div class="t">${esc(i.name)}</div><div class="muted">Era in ${esc(i.original_path.replace(/[\\/][^\\/]*$/, ""))}${i.deleted ? ` · eliminato il ${date(i.deleted)}` : ""}</div></div>
+      <div class="main"><div class="t">${esc(i.name)}${i.ours ? ` <span class="ours">♻️ ${esc(i.ours)}</span>` : ""}</div><div class="muted">Era in ${esc(i.original_path.replace(/[\\/][^\\/]*$/, ""))}${i.deleted ? ` · eliminato il ${date(i.deleted)}` : ""}${i.ours ? ` · <span style="color:var(--sky)">messo da SpazioLibero, si svuota da solo ${daysLeft(i.expires) <= 1 ? "entro domani" : `tra ${daysLeft(i.expires)} giorni`}</span>` : ""}</div></div>
       <div class="num">${human(i.size)}</div></label>`).join("")}</div>`;
   const q = app.querySelector<HTMLInputElement>("#bq");
   if (q) q.oninput = () => { binFilter = q.value; clearTimeout((q as any).t); (q as any).t = setTimeout(() => { showBin().then(() => { const n = app.querySelector<HTMLInputElement>("#bq"); n?.focus(); n?.setSelectionRange(n.value.length, n.value.length); }); }, 300); };
@@ -865,7 +871,7 @@ function planSteps(d: PlanData): Step[] {
     steps.push({ id: "safe", title: "Cache e file temporanei", desc: `${safe.map((c) => c.name).join(", ")}. Si ricreano da soli.${apps.length ? ` Chiudi prima ${apps.join(", ")}.` : ""}`, bytes: safe.reduce((a, c) => a + c.size, 0), level: "green", admin: false, viaBin: false, run: () => invoke("clean_caches", { ids: safe.map((c) => c.id) }) });
   }
   const caution = d.caches.filter((c) => c.safety === "caution");
-  if (caution.length) steps.push({ id: "caution", title: "Aggiornamenti scaricati e altre cache", desc: `${caution.map((c) => c.name).join(", ")}. Sicure, ma qualcosa andrà riscaricato.`, bytes: caution.reduce((a, c) => a + c.size, 0), level: "yellow", admin: caution.some((c) => c.needs_admin), viaBin: false, run: () => invoke("clean_caches", { ids: caution.map((c) => c.id) }) });
+  if (caution.length) steps.push({ id: "caution", title: "Aggiornamenti scaricati e altre cache", desc: `${caution.map((c) => c.name).join(", ")}. Sicure, ma qualcosa andrà riscaricato.`, bytes: caution.reduce((a, c) => a + c.size, 0), level: "yellow", admin: caution.some((c) => c.needs_admin), viaBin: true, run: () => invoke("clean_caches", { ids: caution.map((c) => c.id) }) });
   for (const h of d.hogs) {
     const a = h.action;
     if (!a || a.opens_settings || !(h.freeable ?? 0)) continue;
@@ -1094,7 +1100,7 @@ const SECTION_TIPS: Record<string, string> = {
   programmi: "I programmi in giallo non li usi da più di 6 mesi: sono i primi candidati da disinstallare.",
   foto: "Ho già selezionato le copie peggiori: quella con ⭐ resta. Controlla le anteprime e premi «Sposta nel Cestino».",
   suggerimenti: "Questi file sono grandi, vecchi o doppi. Spunta quelli che non ti servono: finiscono nel Cestino, quindi puoi sempre recuperarli.",
-  cestino: "Nel Cestino i file occupano ancora spazio! Se sei sicuro, eliminali per sempre. Se hai sbagliato, «Rimetti a posto».",
+  cestino: "Nel Cestino i file occupano ancora spazio! Se sei sicuro, eliminali per sempre. Se hai sbagliato, «Rimetti a posto». Quello con ♻️ l'ho messo io: si svuota da solo dopo 7 giorni.",
   impostazioni: "Attiva la pulizia automatica e ci penso io, anche con il programma chiuso. 🤖",
 };
 let botTips: Tip[] = [];

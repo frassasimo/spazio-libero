@@ -319,10 +319,16 @@ pub fn measure(target: &CacheTarget) -> CacheReport {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CleanResult {
     pub id: String,
+    /// Spazio liberato subito (eliminato per sempre).
     pub freed: u64,
     pub deleted_files: u64,
     /// File saltati perché in uso o senza permessi.
     pub skipped_files: u64,
+    /// Spazio messo nel Cestino: si recupera per 7 giorni, si libera quando esce dal Cestino.
+    pub in_bin: u64,
+    /// Elementi messi nel Cestino (per il registro "Annulla per 7 giorni").
+    #[serde(skip)]
+    pub trashed: Vec<(PathBuf, u64)>,
 }
 
 /// Una cartella di cache deve essere abbastanza "profonda" da non poter mai
@@ -333,9 +339,17 @@ fn location_is_sane(loc: &Location) -> bool {
     loc.dir.is_absolute() && depth >= 2
 }
 
-/// Elimina in modo definitivo il contenuto delle cartelle di cache.
-/// Lavora solo dentro le cartelle dell'elenco: nient'altro può essere toccato.
+/// Pulisce il contenuto delle cartelle di cache.
+/// Le voci verdi si eliminano subito (si ricreano da sole); le gialle vanno nel
+/// Cestino, così per 7 giorni si possono rimettere a posto.
 pub fn clean(target: &CacheTarget) -> CleanResult {
+    clean_with(target, target.safety == Safety::Caution)
+}
+
+/// Come `clean`, scegliendo se usare il Cestino. Se un elemento non si può
+/// mettere nel Cestino (alcune cartelle di sistema), si elimina come prima.
+/// Lavora solo dentro le cartelle dell'elenco: nient'altro può essere toccato.
+pub fn clean_with(target: &CacheTarget, use_bin: bool) -> CleanResult {
     let mut r = CleanResult { id: target.id.to_string(), ..Default::default() };
     for loc in &target.locations {
         if !location_is_sane(loc) {
@@ -344,6 +358,14 @@ pub fn clean(target: &CacheTarget) -> CleanResult {
         for (p, is_dir) in entries(loc) {
             if !is_under(&p, &loc.dir) {
                 continue;
+            }
+            if use_bin {
+                let size = if is_dir { dir_size(&p).0 } else { fs::metadata(&p).map(|m| m.len()).unwrap_or(0) };
+                if trash::delete(&p).is_ok() {
+                    r.in_bin += size;
+                    r.trashed.push((p, size));
+                    continue;
+                }
             }
             if is_dir {
                 remove_tree(&p, &mut r);

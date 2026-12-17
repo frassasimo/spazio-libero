@@ -108,6 +108,7 @@ pub fn run_now(app: &AppHandle, notify_always: bool) -> u64 {
 
 /// Avvisi: disco oltre la soglia, oppure che si sta riempiendo in fretta (previsione).
 fn check_drives(app: &AppHandle, s: &Settings) {
+    crate::hist::purge_expired(app);
     crate::hist::record_samples(app);
     if !s.warn_enabled {
         return;

@@ -336,9 +336,30 @@ async fn move_items(
     Ok(outcomes)
 }
 
+#[derive(Serialize)]
+struct BinItem {
+    #[serde(flatten)]
+    item: spazio_core::recycle::Trashed,
+    /// Se l'ha messo SpazioLibero: da quale pulizia.
+    ours: Option<String>,
+    /// Quando si svuota da solo (secondi dal 1970), per gli elementi di SpazioLibero.
+    expires: u64,
+}
+
 #[tauri::command]
-async fn recycle_list() -> Vec<spazio_core::recycle::Trashed> {
+async fn recycle_list(app: AppHandle) -> Vec<BinItem> {
+    let journal = hist::journal(&app);
     spazio_core::recycle::list_in(&spazio_core::recycle::user_bins())
+        .into_iter()
+        .map(|item| {
+            let e = journal.iter().find(|e| spazio_core::undo::matches(e, &item));
+            BinItem {
+                ours: e.map(|e| e.label.clone()),
+                expires: e.map(|e| e.t + spazio_core::undo::KEEP_SECS).unwrap_or(0),
+                item,
+            }
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -388,13 +409,18 @@ async fn cache_report() -> Vec<cleaner::CacheReport> {
 }
 
 /// Pulisce solo le cache dell'elenco interno scelte dall'utente.
+/// Le voci gialle vanno nel Cestino (Annulla per 7 giorni) e si annotano.
 #[tauri::command]
-async fn clean_caches(ids: Vec<String>) -> Vec<cleaner::CleanResult> {
+async fn clean_caches(ids: Vec<String>, app: AppHandle) -> Vec<cleaner::CleanResult> {
     let env = Env::from_system();
     cleaner::known_targets(&env)
         .iter()
         .filter(|t| ids.iter().any(|i| i == t.id))
-        .map(cleaner::clean)
+        .map(|t| {
+            let r = cleaner::clean(t);
+            hist::journal_add(&app, &r.trashed, t.name);
+            r
+        })
         .collect()
 }
 
@@ -598,10 +624,17 @@ async fn windows_hogs() -> Vec<spazio_core::hogs::Hog> {
 
 /// Esegue un'azione sui mangia-spazio (l'interfaccia ha già chiesto conferma).
 #[tauri::command]
-async fn run_hog_action(id: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || spazio_core::hogs::run(&id, &Env::from_system()))
+async fn run_hog_action(id: String, app: AppHandle) -> Result<String, String> {
+    let label = match id.as_str() {
+        "clean_cbs" => "Registri vecchi di Windows Update",
+        "clean_nvidia" => "Vecchi installer NVIDIA",
+        _ => "Mangia-spazio di Windows",
+    };
+    let done = tauri::async_runtime::spawn_blocking(move || spazio_core::hogs::run(&id, &Env::from_system()))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    hist::journal_add(&app, &done.trashed, label);
+    Ok(done.message)
 }
 
 #[tauri::command]
@@ -664,7 +697,10 @@ pub fn run() {
             }
             // annota lo spazio libero di oggi (per la previsione "disco pieno tra...")
             let h = app.handle().clone();
-            std::thread::spawn(move || hist::record_samples(&h));
+            std::thread::spawn(move || {
+                hist::record_samples(&h);
+                hist::purge_expired(&h); // Annulla per 7 giorni: scaduti
+            });
             let cfg = app.config().app.windows[0].clone();
             tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
             Ok(())

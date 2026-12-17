@@ -112,3 +112,38 @@ pub fn when(days: f64) -> String {
         format!("tra circa {} mesi", (days / 30.0).round() as u64)
     }
 }
+
+// ---------- "Annulla per 7 giorni" ----------
+
+fn journal_path(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_config_dir().ok()?;
+    Some(dir.join("annullabili.json"))
+}
+
+/// Annota cosa SpazioLibero ha messo nel Cestino.
+pub fn journal_add(app: &AppHandle, items: &[(PathBuf, u64)], label: &str) {
+    if let Some(p) = journal_path(app) {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        spazio_core::undo::add(&p, items, label, now());
+    }
+}
+
+pub fn journal(app: &AppHandle) -> Vec<spazio_core::undo::Entry> {
+    journal_path(app).map(|p| spazio_core::undo::load(&p)).unwrap_or_default()
+}
+
+/// Toglie dal Cestino quello che SpazioLibero ci ha messo più di 7 giorni fa.
+/// Restituisce lo spazio liberato.
+pub fn purge_expired(app: &AppHandle) -> u64 {
+    let Some(p) = journal_path(app) else { return 0 };
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let list = spazio_core::undo::load(&p);
+    if list.is_empty() {
+        return 0;
+    }
+    let bin = spazio_core::recycle::list_in(&spazio_core::recycle::user_bins());
+    let (ids, keep) = spazio_core::undo::expire(&list, &bin, now());
+    let freed = ids.iter().filter_map(|id| spazio_core::recycle::purge(id).ok()).sum();
+    spazio_core::undo::save(&p, &keep);
+    freed
+}

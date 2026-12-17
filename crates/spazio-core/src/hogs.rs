@@ -443,18 +443,21 @@ mod win {
         })
     }
 
-    pub fn run(id: &str, env: &Env) -> Result<String, String> {
+    pub fn run(id: &str, env: &Env) -> Result<Done, String> {
         let admin = || if is_admin() { Ok(()) } else { Err("Serve l'amministratore".to_string()) };
-        let open = |target: &str| run_hidden("explorer.exe", &[target]).map(|_| "Aperto".into()).or(Ok("Aperto".into()));
+        let open = |target: &str| -> Result<Done, String> {
+            let _ = run_hidden("explorer.exe", &[target]); // explorer risponde sempre con un errore finto
+            Ok(Done::msg("Aperto"))
+        };
         match id {
             "open_windows_update" => open("ms-settings:windowsupdate"),
             "open_privacy" => open("ms-settings:privacy"),
             "open_storage" => open("ms-settings:storagesense"),
-            "open_indexing" => run_hidden("control.exe", &["srchadmin.dll"]).map(|_| "Aperto".into()),
+            "open_indexing" => run_hidden("control.exe", &["srchadmin.dll"]).map(|_| Done::msg("Aperto")),
             "clean_cbs" => {
                 admin()?;
                 let dir = env.windir.as_ref().ok_or("Cartella di Windows non trovata")?.join("Logs\\CBS");
-                trash_all(cbs_old_files(&dir).into_iter().map(|(p, s)| (p, s)).collect())
+                trash_all(cbs_old_files(&dir))
             }
             "clean_nvidia" => {
                 admin()?;
@@ -485,41 +488,48 @@ mod win {
                         Err(_) => kept += 1,
                     }
                 }
-                Ok(format!(
+                Ok(Done::msg(format!(
                     "Tolte {ok} versioni vecchie, liberati {}.{}",
                     human(freed),
                     if kept > 0 { format!(" {kept} lasciate perché ancora in uso.") } else { String::new() }
-                ))
+                )))
             }
             "dism_cleanup" => {
                 admin()?;
                 run_hidden("dism.exe", &["/Online", "/Cleanup-Image", "/StartComponentCleanup", "/Quiet", "/NoRestart"])
-                    .map(|_| "Pulizia dei componenti di Windows completata.".into())
+                    .map(|_| Done::msg("Pulizia dei componenti di Windows completata."))
             }
             "limit_shadow" => {
                 admin()?;
                 let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
                 run_hidden("vssadmin", &["resize", "shadowstorage", &format!("/for={sys}"), &format!("/on={sys}"), "/maxsize=10%"])
-                    .map(|_| "Limite impostato al 10% del disco.".into())
+                    .map(|_| Done::msg("Limite impostato al 10% del disco."))
             }
             _ => Err("Azione sconosciuta".into()),
         }
     }
 
-    fn trash_all(items: Vec<(PathBuf, u64)>) -> Result<String, String> {
+    fn trash_all(items: Vec<(PathBuf, u64)>) -> Result<Done, String> {
         let mut freed = 0;
         let mut bad = 0;
+        let mut trashed = Vec::new();
         for (p, s) in items {
             match trash::delete(&p) {
-                Ok(()) => freed += s,
+                Ok(()) => {
+                    freed += s;
+                    trashed.push((p, s));
+                }
                 Err(_) => bad += 1,
             }
         }
-        Ok(format!(
-            "Spostati nel Cestino {}.{}",
-            human(freed),
-            if bad > 0 { format!(" {bad} elementi non spostati perché in uso.") } else { String::new() }
-        ))
+        Ok(Done {
+            message: format!(
+                "Spostati nel Cestino {}: per 7 giorni puoi rimetterli a posto.{}",
+                human(freed),
+                if bad > 0 { format!(" {bad} elementi non spostati perché in uso.") } else { String::new() }
+            ),
+            trashed,
+        })
     }
 }
 
@@ -537,8 +547,21 @@ pub fn measure(env: &Env) -> Vec<Hog> {
     out
 }
 
+/// Esito di un'azione: il messaggio per l'utente e cosa è finito nel Cestino.
+#[derive(Debug, Default)]
+pub struct Done {
+    pub message: String,
+    pub trashed: Vec<(PathBuf, u64)>,
+}
+
+impl Done {
+    pub fn msg(m: impl Into<String>) -> Self {
+        Done { message: m.into(), trashed: vec![] }
+    }
+}
+
 /// Esegue l'azione scelta dall'utente (dopo la conferma nell'interfaccia).
-pub fn run(id: &str, env: &Env) -> Result<String, String> {
+pub fn run(id: &str, env: &Env) -> Result<Done, String> {
     #[cfg(windows)]
     {
         win::run(id, env)
