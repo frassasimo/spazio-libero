@@ -117,7 +117,7 @@ async function showOverview() {
   requestAnimationFrame(() => requestAnimationFrame(() =>
     app.querySelectorAll<SVGCircleElement>(".arc").forEach((a) => a.setAttribute("stroke-dashoffset", a.dataset.to!))));
   app.querySelectorAll<HTMLElement>(".dcard").forEach((c) => (c.onclick = () => { goTab("dischi"); openDrive(c.dataset.path!); }));
-  app.querySelector<HTMLButtonElement>("#toclean")!.onclick = () => goTab("pulizia", true);
+  app.querySelector<HTMLButtonElement>("#toclean")!.onclick = () => goTab("piano", true);
   app.querySelector<HTMLButtonElement>("#tosugg")!.onclick = () => goTab("suggerimenti", true);
 }
 
@@ -796,6 +796,179 @@ async function showSuggestions() {
   renderTrashBox(showSuggestions);
 }
 
+
+// ---------- Piano "Mi servono N GB" ----------
+type VideoMove = { paths: string[]; folder: string; bytes: number; dest: string; dest_label: string; dest_free: number };
+type PlanData = { drive: Drive; is_admin: boolean; system_drive: boolean; recycle_bytes: number; caches: CacheReport[]; hidden: Hidden | null; hogs: Hog[]; videos: VideoMove | null; unused_programs: number; unused_programs_bytes: number };
+type Step = { id: string; title: string; desc: string; bytes: number; level: "green" | "yellow" | "orange"; admin: boolean; viaBin: boolean; manual?: [string, () => void]; upTo?: boolean; run?: () => Promise<unknown> };
+const LEVEL_COLOR: Record<string, string> = { green: "#4ade80", yellow: "#fbbf24", orange: "#fb923c" };
+const GBN = 1e9;
+let planTarget = Number(localStorage.getItem("pianoGB") || 50);
+let planDrive: string | null = null;
+let planData: PlanData | null = null;
+let planChecked = new Set<string>();
+let planTouched = false;
+
+function planSteps(d: PlanData): Step[] {
+  const steps: Step[] = [];
+  if (d.recycle_bytes > 0) steps.push({ id: "bin", title: "Svuota il Cestino", desc: "File che hai già eliminato ma che occupano ancora spazio. Dopo non si possono più recuperare.", bytes: d.recycle_bytes, level: "green", admin: false, viaBin: false, run: () => invoke("empty_recycle_bin") });
+  const safe = d.caches.filter((c) => c.safety === "safe");
+  if (safe.length) {
+    const apps = [...new Set(safe.map((c) => c.close_app).filter(Boolean))];
+    steps.push({ id: "safe", title: "Cache e file temporanei", desc: `${safe.map((c) => c.name).join(", ")}. Si ricreano da soli.${apps.length ? ` Chiudi prima ${apps.join(", ")}.` : ""}`, bytes: safe.reduce((a, c) => a + c.size, 0), level: "green", admin: false, viaBin: false, run: () => invoke("clean_caches", { ids: safe.map((c) => c.id) }) });
+  }
+  const caution = d.caches.filter((c) => c.safety === "caution");
+  if (caution.length) steps.push({ id: "caution", title: "Aggiornamenti scaricati e altre cache", desc: `${caution.map((c) => c.name).join(", ")}. Sicure, ma qualcosa andrà riscaricato.`, bytes: caution.reduce((a, c) => a + c.size, 0), level: "yellow", admin: caution.some((c) => c.needs_admin), viaBin: false, run: () => invoke("clean_caches", { ids: caution.map((c) => c.id) }) });
+  for (const h of d.hogs) {
+    const a = h.action;
+    if (!a || a.opens_settings || !(h.freeable ?? 0)) continue;
+    steps.push({ id: "hog-" + a.id, title: `${h.name}: ${a.label.toLowerCase()}`, desc: h.text, bytes: h.freeable ?? 0, level: "yellow", admin: a.needs_admin, viaBin: a.id === "clean_cbs" || a.id === "clean_nvidia", run: () => invoke("run_hog_action", { id: a.id }) });
+  }
+  if (d.hidden?.hibernate_bytes) steps.push({ id: "hiber", title: "Spegni l'ibernazione", desc: "Toglie il file hiberfil.sys. Perdi «Iberna» e l'avvio rapido: il PC si accende qualche secondo più lentamente.", bytes: d.hidden.hibernate_bytes, level: "yellow", admin: true, viaBin: false, run: () => invoke("disable_hibernation") });
+  if (d.hidden && (d.hidden.restore_points ?? 0) > 1 && (d.hidden.restore_bytes ?? 0) > 0) steps.push({ id: "restore", title: "Elimina i punti di ripristino vecchi", desc: `Tengo il più recente, tolgo gli altri ${(d.hidden.restore_points ?? 1) - 1}.`, bytes: d.hidden.restore_bytes ?? 0, upTo: true, level: "yellow", admin: true, viaBin: false, run: () => invoke("delete_old_restore_points") });
+  if (d.videos) { const v = d.videos; steps.push({ id: "videos", title: `Sposta i Video su ${v.dest_label}`, desc: `I file della cartella Video vanno in ${v.dest}. Non perdi niente: cambiano solo posto.`, bytes: v.bytes, level: "orange", admin: false, viaBin: false, run: () => invoke("move_items", { paths: v.paths, dest: v.dest }) }); }
+  if (d.unused_programs) steps.push({ id: "programs", title: `Disinstalla i programmi che non usi`, desc: `${d.unused_programs} programmi non usati da più di 6 mesi. Li scegli tu, uno per uno.`, bytes: d.unused_programs_bytes, level: "orange", admin: false, viaBin: false, manual: ["Apri Programmi", () => goTab("programmi", true)] });
+  steps.push({ id: "files", title: "File grandi, vecchi e doppi", desc: "Ti mostro i file più pesanti del disco: decidi tu cosa eliminare.", bytes: 0, level: "orange", admin: false, viaBin: false, manual: ["Cosa posso eliminare?", () => goTab("suggerimenti", true)] });
+  return steps;
+}
+
+const usable = (s: Step, admin: boolean) => !s.manual && (!s.admin || admin) && s.bytes > 0;
+function planSum(steps: Step[], checked: Set<string>): number {
+  const bin = checked.has("bin");
+  return steps.filter((s) => checked.has(s.id) && !s.manual).reduce((a, s) => a + (s.viaBin && !bin ? 0 : s.bytes), 0);
+}
+/** Sceglie i passi più sicuri, nell'ordine, finché basta. Mai spostare file personali in automatico. */
+function planAutoSelect(steps: Step[], need: number, admin: boolean): Set<string> {
+  const sel = new Set<string>();
+  for (const s of steps) {
+    if (planSum(steps, sel) >= need) break;
+    if (s.level === "orange" || !usable(s, admin)) continue;
+    if (s.viaBin && !sel.has("bin") && steps.some((x) => x.id === "bin")) sel.add("bin");
+    sel.add(s.id);
+  }
+  return sel;
+}
+
+async function showPlan(reload = false) {
+  if (!drives.length) drives = await invoke<Drive[]>("list_drives");
+  const fixed = drives.filter((d) => d.kind === "fixed" || d.kind === "removable");
+  if (!planDrive || !fixed.some((d) => d.path === planDrive)) planDrive = (fixed.find((d) => /^c:/i.test(d.path)) ?? fixed[0])?.path ?? null;
+  if (!planDrive) { app.innerHTML = `<h2>🎯 Fai spazio</h2><div class="sub">Nessun disco trovato.</div>`; return; }
+  const head = `<h2>🎯 Fai spazio</h2><div class="sub">Dimmi quanto spazio ti serve: preparo un piano che parte dalle cose più sicure. Niente viene fatto senza il tuo via.</div>`;
+  if (!planData || reload || planData.drive.path !== planDrive) {
+    app.innerHTML = `${head}<div class="scanbox"><div class="bignum">Preparo il piano…</div><div class="loader indet"><div></div></div><div class="muted">Misuro Cestino, cache, sprechi di Windows e cartelle. Non tocco niente.</div></div>`;
+    try { planData = await invoke<PlanData>("plan_data", { drive: planDrive }); } catch (e) { toast(String(e)); return; }
+    if (current !== "piano") return;
+    planTouched = false;
+  }
+  renderPlan();
+}
+
+function renderPlan() {
+  const d = planData!;
+  const steps = planSteps(d);
+  const free = d.drive.free;
+  const target = planTarget * GBN;
+  const need = Math.max(0, target - free);
+  if (!planTouched) planChecked = planAutoSelect(steps, need, d.is_admin);
+  const sum = planSum(steps, planChecked);
+  const reachable = planSum(steps, new Set(steps.filter((s) => usable(s, d.is_admin)).map((s) => s.id)));
+  const pct = need ? Math.min(100, (sum / need) * 100) : 100;
+  const fixed = drives.filter((x) => x.kind === "fixed" || x.kind === "removable");
+  const name = d.drive.path.replace(/\\$/, "");
+  let msg: string;
+  if (!need) msg = `🎉 Su ${name} hai già ${human(free)} liberi: bastano per ${planTarget} GB.`;
+  else if (sum >= need) msg = `✅ Con questi passi su ${name} avrai circa ${human(free + sum)} liberi: obiettivo raggiunto.`;
+  else {
+    const missing = need - sum;
+    const orange = steps.filter((s) => s.level === "orange" && usable(s, d.is_admin) && !planChecked.has(s.id));
+    const adminSteps = steps.filter((s) => s.admin && !d.is_admin && s.bytes > 0);
+    const parts = [`Mancano ${human(missing)}.`];
+    if (orange.length) parts.push(`Con «${orange[0].title}» si arriva a ${human(free + sum + orange[0].bytes)} liberi.`);
+    if (adminSteps.length) parts.push(`Aprendo SpazioLibero come amministratore si aggiungono fino a ${human(adminSteps.reduce((a, s) => a + s.bytes, 0))}.`);
+    if (reachable < need && !orange.length) parts.push("Poi guarda i programmi che non usi e i file più grandi qui sotto.");
+    msg = parts.join(" ");
+  }
+  app.innerHTML = `<h2>🎯 Fai spazio</h2><div class="sub">Dimmi quanto spazio ti serve: preparo un piano che parte dalle cose più sicure. Niente viene fatto senza il tuo via.</div>
+    <div class="hero plan-hero">
+      <div class="plan-q"><div class="muted">Quanto spazio libero ti serve?</div>
+        <div class="plan-input"><input type="number" id="gb" min="1" max="5000" value="${planTarget}"><span>GB su</span>
+          <select id="pdisk">${fixed.map((x) => `<option value="${esc(x.path)}" ${x.path === d.drive.path ? "selected" : ""}>${esc(x.path.replace(/\\$/, ""))} ${esc(x.label || "")} · ${human(x.free)} liberi</option>`).join("")}</select></div>
+        <div class="plan-presets"><button class="chip" data-gb="80">🎮 Per un gioco · 80 GB</button><button class="chip" data-gb="30">🪟 Per un aggiornamento di Windows · 30 GB</button><button class="chip" data-gb="50">📱 Per le foto del telefono · 50 GB</button></div>
+      </div>
+      <div class="plan-goal"><div class="muted">${need ? `Ora hai ${human(free)} liberi: devo liberarne ${human(need)}` : "Obiettivo già raggiunto"}</div>
+        <div class="bignum">${need ? `${human(Math.min(sum, need))} <span class="muted" style="font-size:16px">di ${human(need)}</span>` : "🎉"}</div>
+        <div class="loader plan-bar ${sum >= need ? "done" : ""}"><div style="width:${pct}%"></div></div></div>
+    </div>
+    <div class="plan-msg">${msg}</div>
+    <div class="muted" style="margin:4px 0 10px"><span class="dot safe" style="display:inline-block"></span> sicuro &nbsp; <span class="dot caution" style="display:inline-block"></span> sicuro, con un effetto da sapere &nbsp; <span class="dot" style="display:inline-block;background:${LEVEL_COLOR.orange}"></span> tocca i tuoi file o programmi: lo scegli tu</div>
+    <div class="list">${steps.map((s, i) => {
+      const can = usable(s, d.is_admin);
+      const binOff = s.viaBin && !planChecked.has("bin");
+      return `<label class="row plan-step ${planChecked.has(s.id) ? "on" : ""} ${can || s.manual ? "" : "off"}">
+        ${s.manual ? `<span class="plan-n">${i + 1}</span>` : `<input type="checkbox" data-step="${s.id}" ${planChecked.has(s.id) ? "checked" : ""} ${can ? "" : "disabled"}>`}
+        <span class="dot" style="background:${LEVEL_COLOR[s.level]}"></span>
+        <div class="main"><div class="t">${esc(s.title)}</div><div class="muted">${esc(s.desc)}${s.viaBin ? ` Va nel Cestino: lo spazio si libera ${binOff ? "solo se svuoti anche il Cestino" : "quando il piano svuota il Cestino, alla fine"}.` : ""}${s.admin && !d.is_admin ? ` <a href="#" class="adm">Serve l'amministratore</a>.` : ""}</div></div>
+        <div class="num">${s.bytes ? (s.upTo ? "fino a " : "") + human(s.bytes) : ""}${s.manual ? `<button class="btn" data-manual="${s.id}">${esc(s.manual[0])}</button>` : ""}</div></label>`;
+    }).join("")}</div>
+    <div class="toolbar plan-go"><button class="btn primary big" id="go" ${sum ? "" : "disabled"}>🚀 Libera ${human(sum)}</button><button class="btn" id="re">↻ Ricalcola</button>
+      <span class="muted">Prima di partire ti chiedo conferma.</span></div>`;
+
+  const gb = app.querySelector<HTMLInputElement>("#gb")!;
+  gb.onchange = () => { planTarget = Math.max(1, Math.min(5000, Number(gb.value) || 50)); localStorage.setItem("pianoGB", String(planTarget)); planTouched = false; renderPlan(); };
+  app.querySelectorAll<HTMLButtonElement>(".chip").forEach((b) => (b.onclick = () => { planTarget = Number(b.dataset.gb); localStorage.setItem("pianoGB", String(planTarget)); planTouched = false; renderPlan(); }));
+  app.querySelector<HTMLSelectElement>("#pdisk")!.onchange = (e) => { planDrive = (e.target as HTMLSelectElement).value; showPlan(); };
+  app.querySelectorAll<HTMLInputElement>("input[data-step]").forEach((cb) => (cb.onchange = () => { planTouched = true; cb.checked ? planChecked.add(cb.dataset.step!) : planChecked.delete(cb.dataset.step!); renderPlan(); }));
+  app.querySelectorAll<HTMLButtonElement>("[data-manual]").forEach((b) => (b.onclick = (e) => { e.preventDefault(); steps.find((s) => s.id === b.dataset.manual)!.manual![1](); }));
+  app.querySelectorAll<HTMLElement>(".adm").forEach((a) => (a.onclick = (e) => { e.preventDefault(); invoke("relaunch_as_admin").catch((x) => toast(String(x))); }));
+  app.querySelector<HTMLButtonElement>("#re")!.onclick = () => showPlan(true);
+  app.querySelector<HTMLButtonElement>("#go")!.onclick = () => confirmPlan(steps.filter((s) => planChecked.has(s.id) && s.run), sum);
+}
+
+function confirmPlan(chosen: Step[], sum: number) {
+  const box = app.querySelector<HTMLElement>(".plan-go")!;
+  box.innerHTML = `<div class="plan-confirm"><b>Faccio questi ${chosen.length} passi?</b><ol>${chosen.map((s) => `<li>${esc(s.title)}${s.bytes ? ` · ${human(s.bytes)}` : ""}</li>`).join("")}</ol>
+    <div><button class="btn danger" id="yes">Sì, libera ${human(sum)}</button> <button class="btn" id="no">No</button></div></div>`;
+  box.querySelector<HTMLButtonElement>("#no")!.onclick = renderPlan;
+  box.querySelector<HTMLButtonElement>("#yes")!.onclick = () => runPlan(chosen);
+}
+
+async function runPlan(chosen: Step[]) {
+  const d = planData!;
+  // il Cestino per ultimo: così si libera anche quello che i passi ci hanno messo
+  const order = [...chosen.filter((s) => s.id !== "bin"), ...chosen.filter((s) => s.id === "bin")];
+  const before = (await invoke<Drive[]>("list_drives")).find((x) => x.path === d.drive.path)?.free ?? d.drive.free;
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  const draw = (state: Record<string, string>, done = false, extra = "") => {
+    overlay.innerHTML = `<div class="scanbox plan-run"><div class="bignum">${done ? "Fatto!" : "Libero spazio…"}</div>
+      ${done ? "" : `<div class="loader indet"><div></div></div>`}
+      <div class="list">${order.map((s) => `<div class="row"><span style="width:22px">${state[s.id] ?? "○"}</span><div class="main"><div class="t">${esc(s.title)}</div></div></div>`).join("")}</div>${extra}</div>`;
+  };
+  const state: Record<string, string> = {};
+  draw(state);
+  document.body.appendChild(overlay);
+  const errors: string[] = [];
+  for (const s of order) {
+    state[s.id] = "⏳"; draw(state);
+    try {
+      const r: any = await s.run!();
+      const bad = Array.isArray(r) ? r.filter((x) => x && x.ok === false) : [];
+      state[s.id] = bad.length ? "⚠️" : "✅";
+      if (bad.length) errors.push(`${s.title}: ${bad.length} elementi non riusciti (${bad[0].message})`);
+    } catch (e) { state[s.id] = "❌"; errors.push(`${s.title}: ${e}`); }
+    draw(state);
+  }
+  const after = (await invoke<Drive[]>("list_drives")).find((x) => x.path === d.drive.path)?.free ?? before;
+  const freed = Math.max(0, after - before);
+  const ok = after >= planTarget * GBN;
+  draw(state, true, `<div class="plan-result">${ok ? "🎉" : "👍"} Liberati <b>${human(freed)}</b>. Ora su ${esc(d.drive.path.replace(/\\$/, ""))} hai <b>${human(after)}</b> liberi${ok ? `: bastano per ${planTarget} GB.` : "."}
+    ${errors.length ? `<div class="muted" style="margin-top:8px">${errors.map(esc).join("<br>")}</div>` : ""}</div>
+    <button class="btn primary" id="close">Chiudi</button>`);
+  overlay.querySelector<HTMLButtonElement>("#close")!.onclick = () => { overlay.remove(); showPlan(true); };
+  await refreshScans();
+}
+
 // ---------- sezioni ----------
 function showDischi() {
   // Tornando alla sezione si ritrova la pagina dov'eri.
@@ -804,7 +977,7 @@ function showDischi() {
   showHome();
 
 }
-const views: Record<string, () => void> = { panoramica: showOverview, dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), foto: () => showPhotos(), impostazioni: showSettings, cestino: showBin, suggerimenti: showSuggestions };
+const views: Record<string, () => void> = { panoramica: showOverview, piano: () => showPlan(), dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), foto: () => showPhotos(), impostazioni: showSettings, cestino: showBin, suggerimenti: showSuggestions };
 function goTab(tab: string, render = false) {
   if (tab !== current) { selected.clear(); photoPreselect = true; }
   current = tab;
@@ -867,6 +1040,7 @@ const BOT_SVG = `<svg viewBox="0 0 80 88" width="76" height="84" aria-hidden="tr
   <circle cx="40" cy="73" r="3" fill="#0b1020"/>
 </svg>`;
 const SECTION_TIPS: Record<string, string> = {
+  piano: "Scrivi quanti GB ti servono: scelgo io i passi più sicuri. Quelli <span style='color:#fb923c'>arancioni</span> toccano i tuoi file, quindi li decidi tu.",
   panoramica: "Ciao, sono <b>Bit</b>! 👋 Qui vedi quanto sono pieni i tuoi dischi. Cliccane uno per scoprire cosa c'è dentro.",
   dischi: "Clicca una cartella per entrarci. Spunta un file e ti dico se si può eliminare, oppure spostalo su un altro disco.",
   pulizia: "Le voci con il pallino <span style='color:#4ade80'>verde</span> sono sicure: puoi pulirle senza pensarci.",

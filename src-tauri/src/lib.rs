@@ -183,8 +183,11 @@ async fn move_items(
     use spazio_core::mover;
     let dest = PathBuf::from(dest);
     if !dest.is_dir() {
-        match dest.parent() {
-            Some(p) if p.is_dir() => std::fs::create_dir(&dest).map_err(|e| format!("Impossibile creare la cartella: {e}"))?,
+        // Crea le cartelle mancanti, ma solo su un disco che esiste.
+        match dest.ancestors().last() {
+            Some(_) if dest.ancestors().skip(1).any(|a| a.is_dir()) => {
+                std::fs::create_dir_all(&dest).map_err(|e| format!("Impossibile creare la cartella: {e}"))?
+            }
             _ => return Err("La cartella di destinazione non esiste".into()),
         }
     }
@@ -402,6 +405,118 @@ async fn find_photos(root: String, state: State<'_, AppState>) -> Result<Vec<spa
     Ok(spazio_core::photos::find(&tree, &root, &env))
 }
 
+#[derive(Serialize)]
+struct VideoMove {
+    /// Elementi dentro la cartella Video da spostare (file e cartelle senza file solo online).
+    paths: Vec<String>,
+    folder: String,
+    bytes: u64,
+    dest: String,
+    dest_label: String,
+    dest_free: u64,
+}
+
+#[derive(Serialize)]
+struct PlanData {
+    drive: drives::Drive,
+    is_admin: bool,
+    system_drive: bool,
+    recycle_bytes: u64,
+    caches: Vec<cleaner::CacheReport>,
+    hidden: Option<system::HiddenSpace>,
+    hogs: Vec<spazio_core::hogs::Hog>,
+    videos: Option<VideoMove>,
+    unused_programs: u64,
+    unused_programs_bytes: u64,
+}
+
+fn on_drive(p: &Path, root: &str) -> bool {
+    p.to_string_lossy().to_lowercase().starts_with(&root.to_lowercase())
+}
+
+/// Tutte le misure per il piano "Mi servono N GB", raccolte in parallelo.
+#[tauri::command]
+async fn plan_data(drive: String) -> Result<PlanData, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let all = drives::list();
+        let d = all.iter().find(|x| x.path.eq_ignore_ascii_case(&drive)).cloned().ok_or("Disco non trovato")?;
+        let env = Env::from_system();
+        let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let system_drive = d.path.to_lowercase().starts_with(&sys.to_lowercase());
+        let root = d.path.clone();
+        let ((caches, hidden), (hogs, (videos, progs))) = rayon::join(
+            || {
+                rayon::join(
+                    || {
+                        let targets: Vec<_> = cleaner::known_targets(&env)
+                            .into_iter()
+                            .filter(|t| t.locations.first().map(|l| on_drive(&l.dir, &root)).unwrap_or(false))
+                            .collect();
+                        targets.par_iter().map(cleaner::measure).filter(|r| r.found && r.size > 0).collect::<Vec<_>>()
+                    },
+                    || system_drive.then(system::measure),
+                )
+            },
+            || {
+                rayon::join(
+                    || if system_drive { spazio_core::hogs::measure(&env) } else { vec![] },
+                    || {
+                        rayon::join(
+                            || video_move(&root, &all),
+                            || spazio_core::programs::list(env.windir.as_deref()),
+                        )
+                    },
+                )
+            },
+        );
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs()).unwrap_or(0);
+        let unused: Vec<_> = progs
+            .iter()
+            .filter(|p| p.last_used > 0 && now.saturating_sub(p.last_used) > 180 * 86_400 && on_drive(Path::new(&p.drive), &root))
+            .collect();
+        Ok(PlanData {
+            recycle_bytes: system::recycle_bytes_on(&d.path),
+            is_admin: system::is_admin(),
+            system_drive,
+            caches,
+            hidden,
+            hogs,
+            videos,
+            unused_programs: unused.len() as u64,
+            unused_programs_bytes: unused.iter().map(|p| p.size).sum(),
+            drive: d,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Proposta di spostare il contenuto della cartella Video su un altro disco.
+fn video_move(root: &str, all: &[drives::Drive]) -> Option<VideoMove> {
+    let folder = spazio_core::folders::videos()?;
+    if !on_drive(&folder, root) {
+        return None;
+    }
+    let tree = scan::scan(&folder, &scan::Progress::default());
+    let movable: Vec<&scan::Node> = tree.children.iter().filter(|c| c.cloud_bytes == 0 && c.on_disk > 0).collect();
+    let bytes: u64 = movable.iter().map(|c| c.on_disk).sum();
+    if bytes < 500_000_000 {
+        return None;
+    }
+    let dest = all
+        .iter()
+        .filter(|x| !x.path.eq_ignore_ascii_case(root) && (x.kind == "fixed" || x.kind == "removable") && x.free > bytes + bytes / 10)
+        .max_by_key(|x| x.free)?;
+    Some(VideoMove {
+        paths: movable.iter().map(|c| folder.join(&*c.name).to_string_lossy().into_owned()).collect(),
+        folder: folder.to_string_lossy().into_owned(),
+        bytes,
+        dest: format!("{}Spostati da SpazioLibero\\Video", dest.path),
+        dest_label: format!("{} ({})", if dest.label.is_empty() { "Disco" } else { &dest.label }, dest.path.trim_end_matches('\\')),
+        dest_free: dest.free,
+    })
+}
+
 /// Mangia-spazio noti di Windows: misure, semaforo e azioni ufficiali.
 #[tauri::command]
 async fn windows_hogs() -> Vec<spazio_core::hogs::Hog> {
@@ -501,6 +616,7 @@ pub fn run() {
             hidden_space,
             windows_hogs,
             run_hog_action,
+            plan_data,
             empty_recycle_bin,
             disable_hibernation,
             delete_old_restore_points,

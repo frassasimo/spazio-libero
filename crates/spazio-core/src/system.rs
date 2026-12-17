@@ -70,6 +70,14 @@ mod win {
         h
     }
 
+    /// Byte nel Cestino di un solo disco (es. "C:\\").
+    pub fn recycle_bytes_on(root: &str) -> u64 {
+        let w: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut info: SHQUERYRBINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHQUERYRBINFO>() as u32;
+        if unsafe { SHQueryRecycleBinW(w.as_ptr(), &mut info) } == 0 { info.i64Size.max(0) as u64 } else { 0 }
+    }
+
     pub fn empty_recycle_bin() -> Result<(), String> {
         let r = unsafe {
             SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND)
@@ -127,13 +135,22 @@ pub(crate) fn run_hidden(exe: &str, args: &[&str]) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-pub use win::{delete_old_restore_points, disable_hibernation, empty_recycle_bin, is_admin, measure, relaunch_as_admin};
+pub use win::{delete_old_restore_points, disable_hibernation, empty_recycle_bin, is_admin, measure, recycle_bytes_on, relaunch_as_admin};
 
 #[cfg(not(windows))]
 mod other {
     use super::HiddenSpace;
     pub fn is_admin() -> bool { false }
     pub fn measure() -> HiddenSpace { HiddenSpace::default() }
+    pub fn recycle_bytes_on(_root: &str) -> u64 { 0 }
+    /// Byte nel Cestino di un solo disco (es. "C:\\").
+    pub fn recycle_bytes_on(root: &str) -> u64 {
+        let w: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut info: SHQUERYRBINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHQUERYRBINFO>() as u32;
+        if unsafe { SHQueryRecycleBinW(w.as_ptr(), &mut info) } == 0 { info.i64Size.max(0) as u64 } else { 0 }
+    }
+
     pub fn empty_recycle_bin() -> Result<(), String> { Err("Solo su Windows".into()) }
     pub fn disable_hibernation() -> Result<(), String> { Err("Solo su Windows".into()) }
     pub fn delete_old_restore_points() -> Result<u64, String> { Err("Solo su Windows".into()) }

@@ -223,3 +223,22 @@ main { padding-bottom: 110px; }
 .hog .hogact { flex-shrink: 0; max-width: 300px; text-align: right; }
 .hog .hogask { font-size: 13px; display: grid; gap: 6px; }
 #hogs { margin-top: 8px; }
+/* Piano "Mi servono N GB" */
+.plan-hero { display: grid; grid-template-columns: 1.3fr 1fr; gap: 28px; align-items: center; }
+.plan-input { display: flex; align-items: center; gap: 10px; margin: 8px 0 12px; font-size: 18px; }
+.plan-input input { width: 110px; font-size: 30px; font-weight: 700; padding: 6px 12px; text-align: right; }
+.plan-presets { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { background: #0b1020; color: var(--text); border: 1px solid #2a3a66; border-radius: 99px; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px; transition: border-color .15s, transform .15s; }
+.chip:hover { border-color: var(--sky); transform: translateY(-1px); }
+.plan-bar { margin-top: 10px; height: 14px; }
+.plan-bar.done > div { background: linear-gradient(90deg, #4ade80, #7dd3fc); }
+.plan-msg { margin: 14px 0 8px; font-size: 15px; }
+.plan-step.on { box-shadow: inset 3px 0 0 var(--sky); }
+.plan-step.off { opacity: .55; }
+.plan-step .num { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.plan-n { width: 18px; text-align: center; color: var(--muted); }
+.btn.big { font-size: 17px; padding: 12px 22px; }
+.plan-confirm ol { margin: 8px 0 12px 20px; padding: 0; }
+.plan-run { min-width: 460px; max-width: 560px; text-align: left; }
+.plan-run .bignum { text-align: center; }
+.plan-result { margin: 14px 0; font-size: 15px; }

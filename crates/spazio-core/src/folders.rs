@@ -32,6 +32,30 @@ pub fn media_folders() -> Vec<PathBuf> {
     finish(["Pictures", "Videos", "Desktop", "Downloads"].iter().map(|d| home.join(d)).collect())
 }
 
+/// La cartella Video vera dell'utente.
+pub fn videos() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::{FOLDERID_Videos, SHGetKnownFolderPath};
+        let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+        let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Videos, 0, std::ptr::null_mut(), &mut p) };
+        let mut out = None;
+        if hr == 0 && !p.is_null() {
+            let len = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
+            out = Some(PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, len) })));
+        }
+        if !p.is_null() {
+            unsafe { CoTaskMemFree(p as *const _) };
+        }
+        out.filter(|p| p.is_dir())
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Videos")).filter(|p| p.is_dir())
+    }
+}
+
 /// Solo cartelle che esistono, senza doppioni.
 fn finish(v: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
