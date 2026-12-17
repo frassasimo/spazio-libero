@@ -599,6 +599,72 @@ async fn compress_folder(path: String, on: bool, app: AppHandle) -> Result<spazi
     .map_err(|e| e.to_string())?
 }
 
+/// Una cartella copiata su più dischi, con la copia che conviene togliere.
+#[derive(Serialize)]
+struct FolderDup {
+    #[serde(flatten)]
+    dup: spazio_core::dupdirs::DirDup,
+    /// Indice della copia sul disco più pieno.
+    remove: usize,
+    /// Dischi interni (lì il Cestino c'è: sulle chiavette si eliminerebbe per sempre).
+    fixed: Vec<String>,
+}
+
+/// Cartelle intere uguali su dischi diversi, dalle analisi fatte.
+#[tauri::command]
+async fn folder_dupes(app: AppHandle) -> Vec<FolderDup> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
+        let mut groups = {
+            let scans = state.scans.lock().unwrap();
+            let trees: Vec<(&Path, &scan::Node)> = scans.iter().map(|(p, n)| (p.as_path(), n)).collect();
+            spazio_core::dupdirs::find(&trees)
+        };
+        groups.truncate(30);
+        // controllo a campione del contenuto (in parallelo)
+        use rayon::prelude::*;
+        groups.par_iter_mut().for_each(|g| {
+            let paths: Vec<&Path> = g.copies.iter().map(|c| Path::new(&c.path)).collect();
+            g.verified = spazio_core::dupdirs::verify(&paths);
+        });
+        let ds = drives::list();
+        let fill = |d: &str| {
+            ds.iter().find(|x| x.path.eq_ignore_ascii_case(d)).map(|x| if x.total > 0 { (x.total - x.free) as f64 / x.total as f64 * 100.0 } else { 0.0 }).unwrap_or(0.0)
+        };
+        let fixed: Vec<String> = ds.iter().filter(|d| d.kind == "fixed" && d.media != "usb" && d.media != "sd").map(|d| d.path.clone()).collect();
+        groups
+            .into_iter()
+            .filter(|g| g.verified)
+            .map(|g| FolderDup { remove: spazio_core::dupdirs::suggest_remove(&g.copies, &fill), dup: g, fixed: fixed.clone() })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Mette nel Cestino una copia doppia, solo se l'altra copia esiste ancora ed è uguale.
+#[tauri::command]
+async fn trash_dup_copy(
+    remove: String,
+    keep: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<spazio_core::safety::DeleteOutcome>, String> {
+    let (r, k) = (remove.clone(), keep.clone());
+    let same = tauri::async_runtime::spawn_blocking(move || spazio_core::dupdirs::verify(&[Path::new(&k), Path::new(&r)]))
+        .await
+        .unwrap_or(false);
+    if !same {
+        return Err("Le due copie non sono più uguali (o una non c'è più): non tolgo niente.".into());
+    }
+    let d = spazio_core::programs::drive_of(&remove).unwrap_or_default();
+    let fixed = drives::list().iter().any(|x| x.path.eq_ignore_ascii_case(&d) && x.kind == "fixed" && x.media != "usb" && x.media != "sd");
+    if !fixed {
+        return Err("Su questo disco non c'è il Cestino: elimina la copia a mano solo se sei sicuro.".into());
+    }
+    move_to_trash(vec![remove], state).await
+}
+
 /// Salute dei dischi fisici (usura, temperatura, errori) letta da Windows.
 #[tauri::command]
 async fn disk_health() -> Vec<spazio_core::health::DiskHealth> {
@@ -1076,6 +1142,8 @@ pub fn run() {
             compress_folder,
             compressed_folders,
             freed_total,
+            folder_dupes,
+            trash_dup_copy,
             take_start_path,
             disk_health,
             open_game_launcher,

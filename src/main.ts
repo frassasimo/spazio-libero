@@ -220,7 +220,9 @@ async function showHome() {
   </div>
   <div class="toolbar" style="margin-top:22px"><span class="muted">Oppure analizza una cartella:</span>
     <input type="text" id="custom" placeholder="C:\\Users\\..." size="40"><button class="btn" id="go">Analizza</button></div>
+  <div id="dirdupes" style="margin-top:26px"></div>
   <div id="kfolders" style="margin-top:26px"></div>`;
+  renderDirDupes();
   renderKnownFolders();
 
   app.querySelectorAll<HTMLElement>(".drive").forEach((c) => {
@@ -556,6 +558,67 @@ async function doMove(dest: string, after: () => void) {
   overlay.remove();
   await refreshScans();
   after();
+}
+
+// ---------- Cartelle doppie tra dischi (idea 17) ----------
+type DirCopy = { path: string; drive: string; modified: number };
+type FolderDup = { name: string; size: number; files: number; copies: DirCopy[]; verified: boolean; remove: number; fixed: string[] };
+const backupKey = (g: FolderDup) => `${g.name}|${g.size}`;
+async function renderDirDupes() {
+  const box = app.querySelector<HTMLElement>("#dirdupes");
+  if (!box) return;
+  const scannedDrives = new Set(scans.map((s) => s.root.slice(0, 2).toUpperCase()));
+  const head = `<h3>👯 Cartelle doppie tra dischi</h3>`;
+  if (scannedDrives.size < 2) {
+    box.innerHTML = `${head}<div class="muted">Analizza almeno due dischi (per esempio C: e D:) e ti dico quali cartelle intere hai copiato due volte, magari con un «backup a mano».</div>`;
+    return;
+  }
+  box.innerHTML = `${head}<div class="muted">Confronto le analisi e controllo un campione dei file…</div><div class="loader indet"><div></div></div>`;
+  const all = await invoke<FolderDup[]>("folder_dupes").catch(() => [] as FolderDup[]);
+  if (!app.querySelector("#dirdupes")) return;
+  const kept: string[] = JSON.parse(localStorage.getItem("backupVoluti") ?? "[]");
+  const list = all.filter((g) => !kept.includes(backupKey(g)));
+  if (!list.length) {
+    box.innerHTML = `${head}<div class="muted">✓ Nessuna cartella grande copiata due volte tra i dischi analizzati${kept.length ? ` (${kept.length} segnate come backup voluti)` : ""}.</div>`;
+    return;
+  }
+  const fill = (d: string) => { const x = drives.find((y) => norm(y.path) === norm(d)); return x && x.total ? Math.round(((x.total - x.free) / x.total) * 100) : 0; };
+  const L = (d: string) => esc(d.replace(/\\$/, ""));
+  box.innerHTML = `${head}<div class="sub">Cartelle uguali (stessi file, stesse dimensioni, contenuto controllato a campione). Ti propongo di togliere la copia dal disco più pieno: va nel Cestino. <b>Se è un backup voluto, tienila.</b></div>
+    <div class="list">${list.map((g, i) => {
+      const rm = g.copies[g.remove], keep = g.copies.find((_, j) => j !== g.remove)!;
+      const canTrash = g.fixed.some((f) => norm(f) === norm(rm.drive));
+      return `<div class="row" data-i="${i}"><span style="font-size:22px">👯</span>
+        <div class="main"><div class="t">${esc(g.name)} <span class="muted">· ${num(g.files)} file</span></div>
+          ${g.copies.map((c, j) => `<div class="muted" style="overflow-wrap:anywhere">${j === g.remove ? "➖" : "✅"} ${esc(c.path)} <span class="dbadge">${L(c.drive)} pieno al ${fill(c.drive)}%</span></div>`).join("")}
+          <div class="muted" style="margin-top:4px">${canTrash ? `Tolgo quella su ${L(rm.drive)} e tengo quella su ${L(keep.drive)}.` : `La copia da togliere è su ${L(rm.drive)}, che non ha il Cestino: se vuoi, eliminala a mano.`}</div></div>
+        <div class="num">${human(g.size)}</div>
+        <div class="btns">${canTrash ? `<button class="btn" data-rm="${i}">Togli da ${L(rm.drive)}</button>` : ""}<button class="btn" data-keep="${i}">È un backup</button></div></div>`;
+    }).join("")}</div>`;
+  box.querySelectorAll<HTMLButtonElement>("[data-keep]").forEach((b) => (b.onclick = () => {
+    kept.push(backupKey(list[Number(b.dataset.keep)]));
+    localStorage.setItem("backupVoluti", JSON.stringify(kept));
+    toast("✓ La lascio stare: non te la riproporrò.");
+    renderDirDupes();
+  }));
+  box.querySelectorAll<HTMLButtonElement>("[data-rm]").forEach((b) => (b.onclick = () => {
+    const g = list[Number(b.dataset.rm)];
+    const rm = g.copies[g.remove], keep = g.copies.find((_, j) => j !== g.remove)!;
+    const cell = b.parentElement!;
+    cell.innerHTML = `<span>È il tuo backup? <button class="btn danger">No, togli</button> <button class="btn">Sì, lasciala</button></span>`;
+    const [yes, no] = cell.querySelectorAll("button");
+    no.onclick = () => { kept.push(backupKey(g)); localStorage.setItem("backupVoluti", JSON.stringify(kept)); renderDirDupes(); };
+    yes.onclick = async () => {
+      yes.disabled = true;
+      try {
+        const out = await invoke<DeleteOutcome[]>("trash_dup_copy", { remove: rm.path, keep: keep.path });
+        if (out.every((o) => o.ok)) toast(`✓ «${g.name}» tolta da ${rm.drive.replace(/\\$/, "")}: è nel Cestino. Resta la copia su ${keep.drive.replace(/\\$/, "")}.`);
+        else toast(out.find((o) => !o.ok)?.message ?? "Non riuscito");
+      } catch (e) { toast(String(e)); }
+      await refreshScans();
+      renderDirDupes();
+    };
+  }));
 }
 
 // ---------- Cartelle personali su un altro disco ----------

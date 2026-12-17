@@ -9,6 +9,7 @@ pub mod cloud;
 pub mod compress;
 pub mod disksize;
 pub mod drives;
+pub mod dupdirs;
 pub mod history;
 pub mod hogs;
 pub mod knownfolders;
