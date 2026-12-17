@@ -137,6 +137,8 @@ input[type=checkbox] { accent-color: var(--sky2); width: 16px; height: 16px; }
 .row .main { flex: 1; min-width: 0; }
 .row .main .t { font-weight: 600; overflow-wrap: anywhere; }
 .row .num { text-align: right; white-space: nowrap; font-weight: 650; }
+.row .btns { display: flex; gap: 8px; flex-shrink: 0; align-items: center; }
+.row .btns:empty { display: none; }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
 .dot.safe { background: var(--green); box-shadow: 0 0 8px var(--green); }
 .dot.caution { background: var(--amber); box-shadow: 0 0 8px var(--amber); }

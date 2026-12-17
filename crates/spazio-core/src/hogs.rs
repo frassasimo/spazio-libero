@@ -407,18 +407,12 @@ mod win {
             freeable: None,
             level: if unbounded { Level::Warn } else { Level::Ok },
             text: if unbounded {
-                format!("Lo spazio per i punti di ripristino non ha limite (ora ne usano {}). Ti consiglio un limite del 10% del disco: i punti più vecchi si cancellano da soli.", human(used))
+                format!("Lo spazio per i punti di ripristino non ha limite (ora ne usano {}). Ti consiglio «Limita al 5%» in Spazio nascosto: i punti più vecchi si cancellano da soli.", human(used))
             } else {
                 format!("Lo spazio per i punti di ripristino ha un limite. Ora ne usano {}.", human(used))
             },
-            action: unbounded.then(|| HogAction {
-                id: "limit_shadow",
-                label: "Limita al 10%",
-                confirm: "Limitare lo spazio dei punti di ripristino di C: al 10% del disco (vssadmin)?".into(),
-                needs_admin: true,
-                slow: false,
-                opens_settings: false,
-            }),
+            // Il pulsante «Limita al 5%» è nella sezione Spazio nascosto, accanto a «Elimina vecchi».
+            action: None,
         })
     }
 
@@ -500,10 +494,7 @@ mod win {
                     .map(|_| Done::msg("Pulizia dei componenti di Windows completata."))
             }
             "limit_shadow" => {
-                admin()?;
-                let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-                run_hidden("vssadmin", &["resize", "shadowstorage", &format!("/for={sys}"), &format!("/on={sys}"), "/maxsize=10%"])
-                    .map(|_| Done::msg("Limite impostato al 10% del disco."))
+                crate::system::limit_restore_space().map(|_| Done::msg("Limite impostato al 5% del disco."))
             }
             _ => Err("Azione sconosciuta".into()),
         }

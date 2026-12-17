@@ -795,6 +795,16 @@ async fn empty_recycle_bin() -> Result<(), String> {
 async fn disable_hibernation() -> Result<(), String> {
     system::disable_hibernation()
 }
+/// Riduce il file di ibernazione invece di spegnerlo (l'avvio rapido resta).
+#[tauri::command]
+async fn reduce_hibernation() -> Result<(), String> {
+    system::reduce_hibernation()
+}
+/// Limita lo spazio dei punti di ripristino al 5% del disco. Restituisce il limite riletto.
+#[tauri::command]
+async fn limit_restore_space() -> Result<Option<u64>, String> {
+    system::limit_restore_space()
+}
 #[tauri::command]
 async fn delete_old_restore_points() -> Result<u64, String> {
     system::delete_old_restore_points()
@@ -888,6 +898,8 @@ pub fn run() {
             empty_recycle_bin,
             disable_hibernation,
             delete_old_restore_points,
+            reduce_hibernation,
+            limit_restore_space,
             is_admin,
             relaunch_as_admin,
             uninstall_program,
