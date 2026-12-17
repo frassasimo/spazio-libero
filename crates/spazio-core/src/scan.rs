@@ -65,7 +65,9 @@ impl ScanOptions {
     /// Impostazioni giuste per il disco che contiene `root`.
     pub fn for_root(root: &Path) -> Self {
         let windir = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")).map(PathBuf::from);
-        ScanOptions { cluster: crate::disksize::cluster_size(root), link_dirs: windir.into_iter().collect() }
+        // Nei test le dimensioni restano esatte (l'arrotondamento ha il suo test).
+        let cluster = if cfg!(test) { 1 } else { crate::disksize::cluster_size(root) };
+        ScanOptions { cluster, link_dirs: windir.into_iter().collect() }
     }
 }
 
