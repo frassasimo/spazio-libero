@@ -240,6 +240,8 @@ async fn move_items(
                             let folder = scan::Node {
                                 name: dname.to_string_lossy().into_owned().into_boxed_str(),
                                 size: 0,
+                                on_disk: 0,
+                                cloud_bytes: 0,
                                 is_dir: true,
                                 modified: 0,
                                 files: 0,
@@ -298,7 +300,7 @@ fn advise(paths: Vec<String>) -> Vec<spazio_core::advisor::Advice> {
         .map(|p| {
             let p = PathBuf::from(p);
             let is_dir = std::fs::symlink_metadata(&p).map(|m| m.is_dir()).unwrap_or(false);
-            spazio_core::advisor::advise(&p, is_dir)
+            spazio_core::advisor::advise_existing(&p, is_dir)
         })
         .collect()
 }
@@ -370,16 +372,11 @@ fn uninstall_program(id: String) -> Result<(), String> {
 
 use spazio_core::system;
 
-/// Cartelle Immagini e Video dell'utente.
+/// Cartelle Immagini, Video, Desktop e Download dell'utente, dove sono davvero
+/// (anche quando il backup di OneDrive le ha spostate).
 #[tauri::command]
 fn media_folders() -> Vec<String> {
-    let Some(up) = std::env::var_os("USERPROFILE").map(PathBuf::from) else { return vec![] };
-    ["Pictures", "Videos", "Desktop", "Downloads"]
-        .iter()
-        .map(|d| up.join(d))
-        .filter(|p| p.is_dir())
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect()
+    spazio_core::folders::media_folders().into_iter().map(|p| p.to_string_lossy().into_owned()).collect()
 }
 
 /// Foto e video doppi in `root`. Se la cartella non è ancora stata analizzata, la analizza.

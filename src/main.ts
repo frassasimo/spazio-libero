@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 type Drive = { path: string; label: string; total: number; free: number; kind: string; file_system: string; media: string };
 const MEDIA: Record<string, string> = { ssd: "SSD", hdd: "Disco meccanico (HDD)", usb: "Esterno USB", sd: "Scheda SD", unknown: "" };
 const mediaLabel = (d?: Drive) => (d ? MEDIA[d.media] || (d.kind === "removable" ? "Esterno" : d.kind === "network" ? "Rete" : "") : "");
-type Item = { name: string; path: string; size: number; is_dir: boolean; modified: number; files: number; category: string; share: number; unreadable: boolean };
+type Item = { name: string; path: string; size: number; on_disk: number; cloud_bytes: number; is_dir: boolean; modified: number; files: number; category: string; share: number; unreadable: boolean };
 type ScanInfo = { root: string; size: number; files: number };
 type CacheReport = { id: string; name: string; description: string; safety: "safe" | "caution"; needs_admin: boolean; close_app: string | null; size: number; files: number; found: boolean };
 type CleanResult = { id: string; freed: number; deleted_files: number; skipped_files: number };
@@ -242,7 +242,8 @@ async function showDir(dir: string, push = true) {
   view = { kind: "dir", dir };
   lastDir.set(norm(root), dir);
 
-  const total = items.reduce((a, i) => a + i.size, 0);
+  const total = items.reduce((a, i) => a + i.on_disk, 0);
+  const cloudTotal = items.reduce((a, i) => a + i.cloud_bytes, 0);
   // Per tipo di file in tutta la cartella (sottocartelle comprese)
   const cats = await invoke<[string, number][]>("dir_categories", { path: dir }).catch(() => [] as [string, number][]);
 
@@ -252,18 +253,20 @@ async function showDir(dir: string, push = true) {
       <button class="btn" id="home">💽 Tutti i dischi</button>
       <span style="width:6px"></span>${crumbs(root, dir)}
     </div>
-    <div class="summary"><span class="bignum">${human(total)}</span><span class="muted">${num(items.length)} elementi · dal più pesante</span>
+    <div class="summary"><span class="bignum">${human(total)}</span><span class="muted">sul disco · ${num(items.length)} elementi · dal più pesante${cloudTotal ? ` · ☁️ ${human(cloudTotal)} solo su OneDrive` : ""}</span>
       <span style="flex:1"></span><span id="trashbox"></span></div>
     <div class="catbar">${cats.map(([c, v]) => `<div title="${cat(c).label}: ${human(v)}" style="width:${(v / Math.max(total, 1)) * 100}%;background:${cat(c).color}"></div>`).join("")}</div>
     <div class="muted" style="margin:-2px 0 6px">Di cosa è fatto questo spazio:</div>
     <div class="legend">${cats.slice(0, 7).map(([c, v]) => `<span><i style="background:${cat(c).color}"></i>${cat(c).label} ${human(v)}</span>`).join("")}</div>
     <div class="grid">${items.slice(0, 400).map((i, n) => {
       const c = cat(i.category);
+      const allCloud = i.cloud_bytes > 0 && i.cloud_bytes >= i.size;
       return `<div class="tile ${i.is_dir ? "dir" : ""} ${selected.has(i.path) ? "sel" : ""}" data-path="${esc(i.path)}" data-dir="${i.is_dir}" title="${esc(i.path)}" style="animation-delay:${Math.min(n, 30) * 12}ms">
         <input type="checkbox" ${selected.has(i.path) ? "checked" : ""} title="Seleziona per spostare nel Cestino">
-        <div class="ic" style="background:${c.color}22;box-shadow:inset 0 0 0 1px ${c.color}44">${i.unreadable ? "🔒" : c.ic}</div>
+        <div class="ic" style="background:${c.color}22;box-shadow:inset 0 0 0 1px ${c.color}44">${i.unreadable ? "🔒" : c.ic}${i.cloud_bytes ? `<span class="cloud" title="${allCloud ? "Solo su OneDrive: non occupa spazio su questo disco" : `${human(i.cloud_bytes)} sono solo su OneDrive`}">☁️</span>` : ""}</div>
         <div class="nm">${esc(i.name)}</div>
-        <div class="sz">${human(i.size)}</div>
+        <div class="sz">${human(i.on_disk)}</div>
+        ${i.cloud_bytes ? `<div class="pc cloudtxt">${allCloud ? "solo su OneDrive" : `${human(i.cloud_bytes)} solo online`}</div>` : ""}
         <div class="pc">${(i.share * 100).toFixed(1)}%${i.is_dir ? ` · ${num(i.files)} file` : ` · ${date(i.modified)}`}</div>
         <div class="share"><div style="width:${Math.max(i.share * 100, 1)}%;background:${c.color}"></div></div>
       </div>`;

@@ -1,6 +1,6 @@
 [package]
 name = "spaziolibero"
-version = "0.7.0"
+version = "0.7.1"
 description = "SpazioLibero: vedi cosa occupa il disco e libera spazio"
 authors = ["Simone"]
 edition = "2024"

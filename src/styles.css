@@ -117,7 +117,9 @@ input[type=checkbox] { accent-color: var(--sky2); width: 16px; height: 16px; }
 .tile:hover { transform: translateY(-3px); background: var(--card-hi); }
 .tile.dir { cursor: pointer; }
 .tile.sel { border-color: var(--red); box-shadow: 0 0 0 1px var(--red); }
-.tile .ic { width: 58px; height: 58px; margin: 0 auto 10px; border-radius: 16px; display: grid; place-items: center; font-size: 30px; }
+.tile .ic { position: relative; width: 58px; height: 58px; margin: 0 auto 10px; border-radius: 16px; display: grid; place-items: center; font-size: 30px; }
+.tile .ic .cloud { position: absolute; right: -8px; bottom: -6px; font-size: 18px; filter: drop-shadow(0 1px 2px #0008); }
+.tile .cloudtxt { color: var(--sky); }
 .tile .nm { font-size: 12.5px; word-break: break-word; height: 2.6em; overflow: hidden; line-height: 1.3em; }
 .tile .sz { font-weight: 700; margin-top: 6px; font-size: 15px; }
 .tile .pc { font-size: 11px; color: var(--muted); margin-top: 2px; }

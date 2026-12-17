@@ -4,7 +4,9 @@
 pub mod advisor;
 pub mod category;
 pub mod cleaner;
+pub mod cloud;
 pub mod drives;
+pub mod folders;
 pub mod mover;
 pub mod photos;
 pub mod programs;

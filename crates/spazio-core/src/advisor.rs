@@ -85,6 +85,18 @@ const EXTS: &[(&[&str], Verdict, &str)] = &[
     (&["docx", "xlsx", "pptx", "pdf", "odt"], Verdict::Keep, "Documento personale: elimina solo se sei sicuro."),
 ];
 
+/// Consiglio per un file o una cartella che esiste su questo computer:
+/// prima controlla se è solo nel cloud, poi applica le regole.
+pub fn advise_existing(path: &Path, is_dir: bool) -> Advice {
+    if !is_dir && crate::cloud::path_is_cloud_only(path) {
+        return a(
+            Verdict::Keep,
+            "È solo su OneDrive: qui c'è solo un segnaposto e non occupa spazio. Eliminarlo non libera nulla e lo toglie anche dal cloud.",
+        );
+    }
+    advise(path, is_dir)
+}
+
 /// Consiglio per un file o una cartella.
 pub fn advise(path: &Path, is_dir: bool) -> Advice {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();

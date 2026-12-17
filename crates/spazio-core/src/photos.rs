@@ -157,7 +157,8 @@ pub fn find(tree: &Node, root: &Path, env: &Env) -> Vec<Group> {
     let mut candidates: Vec<(PathBuf, u64, u64)> = Vec::new();
     for_each_file(tree, root, &mut |p, n| {
         let ext = extension(&n.name).unwrap_or_default();
-        if n.size >= 30 * 1024
+        if n.cloud_bytes == 0
+            && n.size >= 30 * 1024
             && DECODABLE.contains(&ext.as_str())
             && category_of(&n.name, false) == Category::Image
             && protection_reason(p, env).is_none()
@@ -205,6 +206,17 @@ mod tests {
             let v = ((x * 255 / w) ^ (y * 255 / h).wrapping_mul(seed)) as u8;
             Rgb([v, v.wrapping_add(40), 255 - v])
         })
+    }
+
+    #[test]
+    fn never_opens_cloud_only_photos() {
+        let t = tempfile::tempdir().unwrap();
+        let big = picture(800, 600, 3);
+        big.save(t.path().join("originale.png")).unwrap();
+        image::imageops::resize(&big, 400, 300, FilterType::Triangle).save(t.path().join("piccola.jpg")).unwrap();
+        let mut tree = scan(t.path(), &Progress::default());
+        crate::scan::mark_cloud(&mut tree, t.path(), &t.path().join("piccola.jpg"));
+        assert!(find(&tree, t.path(), &Env::default()).is_empty());
     }
 
     #[test]

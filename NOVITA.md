@@ -1,7 +1,6 @@
-Novità della versione 0.7
-- Bit, il robottino assistente in basso a destra: ti dà consigli e ti dice se un file si può eliminare quando lo selezioni.
-- Nuova voce Cestino: vedi cosa c'è, rimetti a posto o elimina per sempre.
-- Sposta su un altro disco: seleziona file o cartelle e spostali su un'altra memoria (copia, controlla, poi toglie l'originale).
-- Programmi installati: vedi su quale disco è installato ogni programma (SSD, disco meccanico o esterno) e filtra per disco.
-- Panoramica: ogni disco mostra se è SSD, disco meccanico o esterno.
-- Aggiorna e Amministratore hanno lo stesso stile delle altre voci del menu.
+Novità della versione 0.7.1
+- OneDrive: i file "solo online" non vengono più riscaricati. La ricerca dei doppioni, Foto e video doppi e Sposta su un altro disco non aprono più i file che sono solo nel cloud.
+- Esplora mostra lo spazio che i file occupano davvero sul disco: i file solo su OneDrive contano zero e hanno una nuvoletta ☁️.
+- "Cosa posso eliminare?" non propone più file solo su OneDrive: eliminarli non libererebbe spazio e li toglierebbe anche dal cloud.
+- Foto e video doppi cerca nelle cartelle Immagini e Video vere, anche quando il backup di OneDrive le ha spostate.
+- Bit ti avvisa se selezioni un file che è solo su OneDrive.
