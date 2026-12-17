@@ -405,7 +405,24 @@ fn advise(paths: Vec<String>) -> Vec<spazio_core::advisor::Advice> {
 #[tauri::command]
 async fn cache_report() -> Vec<cleaner::CacheReport> {
     let env = Env::from_system();
-    cleaner::known_targets(&env).par_iter().map(cleaner::measure).collect()
+    let running = spazio_core::apps::running();
+    cleaner::known_targets(&env)
+        .par_iter()
+        .map(|t| cleaner::CacheReport { running: cleaner::app_is_open(t, &running), ..cleaner::measure(t) })
+        .collect()
+}
+
+/// Foto e video delle chat e altre cartelle pesanti delle app (solo misura).
+#[tauri::command]
+async fn app_media() -> Vec<spazio_core::apps::AppMedia> {
+    tauri::async_runtime::spawn_blocking(|| spazio_core::apps::media(&Env::from_system())).await.unwrap_or_default()
+}
+
+/// Apre in Esplora file la cartella di un'app (solo quelle conosciute).
+#[tauri::command]
+fn open_app_folder(id: String) -> Result<(), String> {
+    let p = spazio_core::apps::media_path(&Env::from_system(), &id).ok_or("Cartella non trovata")?;
+    std::process::Command::new("explorer").arg(p).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Pulisce solo le cache dell'elenco interno scelte dall'utente.
@@ -413,10 +430,15 @@ async fn cache_report() -> Vec<cleaner::CacheReport> {
 #[tauri::command]
 async fn clean_caches(ids: Vec<String>, app: AppHandle) -> Vec<cleaner::CleanResult> {
     let env = Env::from_system();
+    let running = spazio_core::apps::running();
     cleaner::known_targets(&env)
         .iter()
         .filter(|t| ids.iter().any(|i| i == t.id))
         .map(|t| {
+            // Con il programma aperto la cache è in uso: pulirla potrebbe romperlo.
+            if cleaner::app_is_open(t, &running) {
+                return cleaner::CleanResult { id: t.id.to_string(), blocked: t.close_app.map(String::from), ..Default::default() };
+            }
             let r = cleaner::clean(t);
             hist::journal_add(&app, &r.trashed, t.name);
             r
@@ -551,7 +573,12 @@ async fn plan_data(drive: String) -> Result<PlanData, String> {
                             .into_iter()
                             .filter(|t| t.locations.first().map(|l| on_drive(&l.dir, &root)).unwrap_or(false))
                             .collect();
-                        targets.par_iter().map(cleaner::measure).filter(|r| r.found && r.size > 0).collect::<Vec<_>>()
+                        let running = spazio_core::apps::running();
+                        targets
+                            .par_iter()
+                            .map(|t| cleaner::CacheReport { running: cleaner::app_is_open(t, &running), ..cleaner::measure(t) })
+                            .filter(|r| r.found && r.size > 0)
+                            .collect::<Vec<_>>()
                     },
                     || system_drive.then(system::measure),
                 )
@@ -722,6 +749,8 @@ pub fn run() {
             advise,
             cache_report,
             clean_caches,
+            app_media,
+            open_app_folder,
             suggestions,
             move_to_trash,
             list_programs,

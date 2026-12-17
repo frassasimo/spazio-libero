@@ -7,8 +7,8 @@ const MEDIA: Record<string, string> = { ssd: "SSD", hdd: "Disco meccanico (HDD)"
 const mediaLabel = (d?: Drive) => (d ? MEDIA[d.media] || (d.kind === "removable" ? "Esterno" : d.kind === "network" ? "Rete" : "") : "");
 type Item = { name: string; path: string; size: number; on_disk: number; cloud_bytes: number; is_dir: boolean; modified: number; files: number; category: string; share: number; unreadable: boolean };
 type ScanInfo = { root: string; size: number; files: number };
-type CacheReport = { id: string; name: string; description: string; safety: "safe" | "caution"; needs_admin: boolean; close_app: string | null; size: number; files: number; found: boolean };
-type CleanResult = { id: string; freed: number; deleted_files: number; skipped_files: number; in_bin: number };
+type CacheReport = { id: string; name: string; description: string; safety: "safe" | "caution"; needs_admin: boolean; close_app: string | null; size: number; files: number; found: boolean; running?: boolean };
+type CleanResult = { id: string; freed: number; deleted_files: number; skipped_files: number; in_bin: number; blocked?: string | null };
 type Suggestion = { kind: string; path: string; size: number; modified: number; category: string; reason: string; group: number | null };
 type DeleteOutcome = { path: string; ok: boolean; message: string };
 
@@ -476,6 +476,20 @@ async function renderHidden() {
   });
 }
 
+// ---------- Foto e video delle chat (solo misura) ----------
+type AppMedia = { id: string; name: string; path: string; size: number; how: string };
+async function renderAppMedia() {
+  const list = await invoke<AppMedia[]>("app_media").catch(() => [] as AppMedia[]);
+  const box = app.querySelector<HTMLElement>("#appmedia");
+  if (!box || !list.length) return;
+  box.innerHTML = `<h3>💬 Chat e app: file che non sono cache · ${human(list.reduce((a, m) => a + m.size, 0))}</h3>
+    <div class="muted" style="margin:-4px 0 10px">Qui non pulisco da solo: sono foto, video e file delle tue app. Ti dico quanto pesano e come liberarli in sicurezza.</div>
+    <div class="list">${list.map((m) => `<div class="row"><span style="font-size:22px">${m.id.startsWith("telegram") ? "✈️" : m.id === "whatsapp" ? "💬" : "☁️"}</span>
+      <div class="main"><div class="t">${esc(m.name)}</div><div class="muted">${esc(m.how)}</div></div>
+      <div class="num">${human(m.size)}</div><button class="btn" data-open="${m.id}">📂 Apri cartella</button></div>`).join("")}</div>`;
+  box.querySelectorAll<HTMLButtonElement>("[data-open]").forEach((b) => (b.onclick = () => invoke("open_app_folder", { id: b.dataset.open }).catch((e) => toast(String(e)))));
+}
+
 // ---------- Mangia-spazio di Windows ----------
 type HogAction = { id: string; label: string; confirm: string; needs_admin: boolean; slow: boolean; opens_settings: boolean };
 type Hog = { id: string; name: string; bytes: number | null; freeable: number | null; level: "ok" | "info" | "warn" | "bad"; text: string; action: HogAction | null };
@@ -538,14 +552,16 @@ async function showCleaner() {
       <span style="flex:1"></span><button class="btn primary" id="clean">🧹 Pulisci ora</button><button class="btn" id="remeasure">↻ Ricalcola</button></div>
     <div class="muted" style="margin-bottom:10px"><span class="dot safe" style="display:inline-block"></span> sicuro da eliminare &nbsp; <span class="dot caution" style="display:inline-block"></span> sicuro, ma leggi l'effetto: va nel Cestino e per 7 giorni puoi rimetterlo a posto</div>
     <div class="list">${reports.map((r) => `<label class="row">
-      <input type="checkbox" data-id="${r.id}" ${r.safety === "safe" && r.size > 0 ? "checked" : ""} ${r.size === 0 ? "disabled" : ""}>
+      <input type="checkbox" data-id="${r.id}" ${r.safety === "safe" && r.size > 0 && !r.running ? "checked" : ""} ${r.size === 0 || r.running ? "disabled" : ""}>
       <span class="dot ${r.safety}"></span>
-      <div class="main"><div class="t">${esc(r.name)}</div><div class="muted">${esc(r.description)}${r.close_app ? ` Chiudi ${esc(r.close_app)} prima di pulire.` : ""}${r.needs_admin ? " Serve l'amministratore per pulire tutto." : ""}</div></div>
+      <div class="main"><div class="t">${esc(r.name)}</div><div class="muted">${esc(r.description)}${r.close_app ? (r.running ? ` <b style="color:var(--amber)">⚠️ ${esc(r.close_app)} è aperto: chiudilo e premi «Ricalcola».</b>` : ` Chiudi ${esc(r.close_app)} prima di pulire.`) : ""}${r.needs_admin ? " Serve l'amministratore per pulire tutto." : ""}</div></div>
       <div class="num">${human(r.size)}<div class="muted">${num(r.files)} file</div></div></label>`).join("")}</div>
+    <div id="appmedia"></div>
     <div id="hidden"><h3>🕵️ Spazio nascosto di Windows</h3><div class="loader indet"><div></div></div></div>
     <div id="hogs"><h3>🐘 Mangia-spazio di Windows</h3><div class="muted">Controllo i guasti e gli sprechi più comuni di Windows…</div><div class="loader indet"><div></div></div></div>`;
   renderHidden();
   renderHogs();
+  renderAppMedia();
   app.querySelector<HTMLButtonElement>("#remeasure")!.onclick = showCleaner;
   app.querySelector<HTMLButtonElement>("#clean")!.onclick = async () => {
     const ids = [...app.querySelectorAll<HTMLInputElement>("input[data-id]:checked")].map((i) => i.dataset.id!);
@@ -555,7 +571,8 @@ async function showCleaner() {
     const freed = res.reduce((a, r) => a + r.freed, 0);
     const inBin = res.reduce((a, r) => a + (r.in_bin ?? 0), 0);
     const skipped = res.reduce((a, r) => a + r.skipped_files, 0);
-    toast(`✓ Liberati ${human(freed)}.` + (inBin ? ` ${human(inBin)} sono nel Cestino: per 7 giorni puoi rimetterli a posto, poi si svuotano da soli.` : "") + (skipped ? ` ${num(skipped)} file saltati perché in uso o protetti.` : ""));
+    const blocked = res.filter((r) => r.blocked).map((r) => r.blocked);
+    toast(`✓ Liberati ${human(freed)}.` + (blocked.length ? ` Non ho pulito ${blocked.join(", ")} perché aperto.` : "") + (inBin ? ` ${human(inBin)} sono nel Cestino: per 7 giorni puoi rimetterli a posto, poi si svuotano da soli.` : "") + (skipped ? ` ${num(skipped)} file saltati perché in uso o protetti.` : ""));
     showCleaner();
   };
 }
@@ -865,12 +882,13 @@ let planTouched = false;
 function planSteps(d: PlanData): Step[] {
   const steps: Step[] = [];
   if (d.recycle_bytes > 0) steps.push({ id: "bin", title: "Svuota il Cestino", desc: "File che hai già eliminato ma che occupano ancora spazio. Dopo non si possono più recuperare.", bytes: d.recycle_bytes, level: "green", admin: false, viaBin: false, run: () => invoke("empty_recycle_bin") });
-  const safe = d.caches.filter((c) => c.safety === "safe");
+  // le cache di programmi aperti non si possono pulire ora
+  const safe = d.caches.filter((c) => c.safety === "safe" && !c.running);
   if (safe.length) {
     const apps = [...new Set(safe.map((c) => c.close_app).filter(Boolean))];
     steps.push({ id: "safe", title: "Cache e file temporanei", desc: `${safe.map((c) => c.name).join(", ")}. Si ricreano da soli.${apps.length ? ` Chiudi prima ${apps.join(", ")}.` : ""}`, bytes: safe.reduce((a, c) => a + c.size, 0), level: "green", admin: false, viaBin: false, run: () => invoke("clean_caches", { ids: safe.map((c) => c.id) }) });
   }
-  const caution = d.caches.filter((c) => c.safety === "caution");
+  const caution = d.caches.filter((c) => c.safety === "caution" && !c.running);
   if (caution.length) steps.push({ id: "caution", title: "Aggiornamenti scaricati e altre cache", desc: `${caution.map((c) => c.name).join(", ")}. Sicure, ma qualcosa andrà riscaricato.`, bytes: caution.reduce((a, c) => a + c.size, 0), level: "yellow", admin: caution.some((c) => c.needs_admin), viaBin: true, run: () => invoke("clean_caches", { ids: caution.map((c) => c.id) }) });
   for (const h of d.hogs) {
     const a = h.action;

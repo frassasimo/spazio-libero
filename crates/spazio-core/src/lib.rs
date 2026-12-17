@@ -2,6 +2,7 @@
 //! Nessuna dipendenza dall'interfaccia, così si può testare da solo.
 
 pub mod advisor;
+pub mod apps;
 pub mod category;
 pub mod cleaner;
 pub mod cloud;
