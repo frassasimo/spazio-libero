@@ -611,6 +611,59 @@ async fn onedrive_free(paths: Vec<String>) -> Vec<spazio_core::safety::DeleteOut
     .unwrap_or_default()
 }
 
+/// Le cartelle personali (Documenti, Download...) con dimensione e dischi dove spostarle.
+#[derive(Serialize)]
+struct KnownFolders {
+    folders: Vec<spazio_core::knownfolders::Folder>,
+    /// Dischi interni dove si possono spostare.
+    targets: Vec<drives::Drive>,
+}
+
+#[tauri::command]
+async fn known_folders() -> KnownFolders {
+    tauri::async_runtime::spawn_blocking(|| {
+        let folders = spazio_core::knownfolders::list(&spazio_core::onedrive::roots());
+        let targets = drives::list().into_iter().filter(|d| d.kind == "fixed" && d.media != "usb" && d.media != "sd").collect();
+        KnownFolders { folders, targets }
+    })
+    .await
+    .unwrap_or(KnownFolders { folders: vec![], targets: vec![] })
+}
+
+/// Sposta una cartella personale su un altro disco interno (copia, controlla,
+/// cambia il percorso in Windows, poi toglie l'originale).
+#[tauri::command]
+async fn move_known_folder(id: String, dest: String, app: AppHandle) -> Result<spazio_core::knownfolders::Moved, String> {
+    use spazio_core::knownfolders as kf;
+    let k = kf::Kind::from_id(&id).ok_or("Cartella sconosciuta")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let d = drives::list().into_iter().find(|x| x.path.eq_ignore_ascii_case(&dest)).ok_or("Disco non trovato")?;
+        let src = kf::get(k).ok_or("Cartella non trovata")?;
+        if spazio_core::onedrive::root_of(&src, &spazio_core::onedrive::roots()).is_some() {
+            return Err("È sotto il backup di OneDrive: per spostarla usa le impostazioni di OneDrive.".to_string());
+        }
+        let total = spazio_core::mover::total_size(&src);
+        kf::check(&src, total, Path::new(&d.path), d.free, d.kind, d.media)?;
+        let current = k.label().to_string();
+        let (mut done, mut last) = (0u64, Instant::now());
+        kf::move_folder(k, Path::new(&d.path), &mut |n| {
+            done += n;
+            if last.elapsed() > Duration::from_millis(150) {
+                last = Instant::now();
+                let _ = app.emit("move-progress", MoveProgress { done, total, current: current.clone() });
+            }
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Apre "Dove vengono salvati i nuovi contenuti" nelle Impostazioni di Windows.
+#[tauri::command]
+fn open_save_locations() -> Result<(), String> {
+    std::process::Command::new("explorer").arg("ms-settings:savelocations").spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Cartelle di OneDrive (per mostrare il pulsante "Lascia solo online").
 #[tauri::command]
 fn onedrive_roots() -> Vec<String> {
@@ -829,6 +882,9 @@ pub fn run() {
             plan_data,
             onedrive_free,
             onedrive_roots,
+            known_folders,
+            move_known_folder,
+            open_save_locations,
             empty_recycle_bin,
             disable_hibernation,
             delete_old_restore_points,

@@ -49,7 +49,7 @@ pub fn unique_target(dir: &Path, name: &str) -> PathBuf {
         .unwrap()
 }
 
-fn copy_tree(src: &Path, dst: &Path, on_bytes: &mut dyn FnMut(u64)) -> io::Result<()> {
+pub(crate) fn copy_tree(src: &Path, dst: &Path, on_bytes: &mut dyn FnMut(u64)) -> io::Result<()> {
     let md = fs::symlink_metadata(src)?;
     if md.file_type().is_symlink() {
         return Ok(()); // i collegamenti non si copiano

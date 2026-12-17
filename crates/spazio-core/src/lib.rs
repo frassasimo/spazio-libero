@@ -10,6 +10,7 @@ pub mod disksize;
 pub mod drives;
 pub mod history;
 pub mod hogs;
+pub mod knownfolders;
 pub mod folders;
 pub mod mover;
 pub mod onedrive;

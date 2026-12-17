@@ -176,7 +176,9 @@ async function showHome() {
       <div class="actions"><button class="btn primary" data-open>Apri</button><button class="btn" data-rescan>↻ Rianalizza</button></div></div>`).join("")}
   </div>
   <div class="toolbar" style="margin-top:22px"><span class="muted">Oppure analizza una cartella:</span>
-    <input type="text" id="custom" placeholder="C:\\Users\\..." size="40"><button class="btn" id="go">Analizza</button></div>`;
+    <input type="text" id="custom" placeholder="C:\\Users\\..." size="40"><button class="btn" id="go">Analizza</button></div>
+  <div id="kfolders" style="margin-top:26px"></div>`;
+  renderKnownFolders();
 
   app.querySelectorAll<HTMLElement>(".drive").forEach((c) => {
     const path = c.dataset.path!;
@@ -500,6 +502,70 @@ async function doMove(dest: string, after: () => void) {
   overlay.remove();
   await refreshScans();
   after();
+}
+
+// ---------- Cartelle personali su un altro disco ----------
+type KFolder = { id: string; label: string; path: string; size: number; drive: string; blocked: string };
+type KMoved = { from: string; to: string; bytes: number; left: number };
+const KF_ICON: Record<string, string> = { documents: "📄", downloads: "⬇️", pictures: "🖼️", videos: "🎬", music: "🎵", desktop: "🖥️" };
+async function renderKnownFolders() {
+  const box = app.querySelector<HTMLElement>("#kfolders");
+  if (!box) return;
+  const { folders, targets } = await invoke<{ folders: KFolder[]; targets: Drive[] }>("known_folders");
+  if (!app.querySelector("#kfolders") || !folders.length) return;
+  const rows = folders.map((f) => {
+    const dests = targets.filter((d) => norm(d.path) !== norm(f.drive));
+    const btns = f.blocked ? `<span class="muted" title="${esc(f.blocked)}">☁️ OneDrive</span>`
+      : dests.length ? dests.map((d) => `<button class="btn" data-kf="${f.id}" data-dest="${esc(d.path)}">Sposta su ${esc(d.path.replace(/\\$/, ""))}</button>`).join("")
+      : "";
+    return `<div class="row"><span style="font-size:22px">${KF_ICON[f.id] ?? "📁"}</span><div class="main"><div class="t">${esc(f.label)}</div>
+      <div class="muted" style="overflow-wrap:anywhere">${esc(f.path)}${f.blocked ? " · " + esc(f.blocked) : ""}</div></div><div class="num">${human(f.size)}</div>${btns}</div>`;
+  }).join("");
+  box.innerHTML = `<h3>📁 Le tue cartelle personali</h3>
+    <div class="sub">Se il disco di sistema è pieno puoi spostare Documenti, Download, Immagini… su un altro disco interno. Copio tutto, controllo, dico a Windows il nuovo posto (come la scheda «Percorso») e solo alla fine tolgo l'originale. I programmi continuano a trovarle.</div>
+    <div class="list">${rows}</div>
+    ${targets.length > 1 ? "" : `<div class="muted" style="margin-top:8px">Serve un secondo disco interno per spostarle.</div>`}
+    <div class="toolbar" style="margin-top:10px"><button class="btn" id="saveloc">⚙️ Dove vengono salvati i nuovi contenuti</button>
+    <span class="muted">Impostazione di Windows per app, musica, foto e mappe nuove.</span></div>`;
+  box.querySelector<HTMLButtonElement>("#saveloc")!.onclick = () => invoke("open_save_locations").catch((e) => toast(String(e)));
+  box.querySelectorAll<HTMLButtonElement>("[data-kf]").forEach((b) => {
+    const f = folders.find((x) => x.id === b.dataset.kf)!;
+    b.onclick = () => confirmKnownMove(f, b.dataset.dest!);
+  });
+}
+
+function confirmKnownMove(f: KFolder, dest: string) {
+  const d = dest.replace(/\\$/, "");
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  overlay.innerHTML = `<div class="scanbox" style="max-width:520px;text-align:left">
+    <h3 style="margin-top:0">Sposto «${esc(f.label)}» su ${esc(d)}?</h3>
+    <div class="muted">Da <b>${esc(f.path)}</b> a <b>${esc(d)}\\${esc(f.label)}</b> · ${human(f.size)}</div>
+    <ul class="muted" style="margin:12px 0 0 18px;padding:0;line-height:1.6">
+      <li>Chiudi i programmi che usano file di questa cartella.</li>
+      <li>Se la copia non riesce, l'originale resta com'era.</li>
+      <li>Libera circa ${human(f.size)} su ${esc(f.drive.replace(/\\$/, ""))}.</li></ul>
+    <div class="actions" style="margin-top:16px;justify-content:flex-end"><button class="btn" id="no">Annulla</button><button class="btn primary" id="yes">Sposta</button></div></div>`;
+  document.body.appendChild(overlay);
+  overlay.querySelector<HTMLButtonElement>("#no")!.onclick = () => overlay.remove();
+  overlay.querySelector<HTMLButtonElement>("#yes")!.onclick = async () => {
+    overlay.innerHTML = `<div class="scanbox" style="min-width:420px"><div class="bignum" id="mvpct">0%</div>
+      <div class="loader"><div id="mvbar" style="width:0%"></div></div><div class="muted" id="mvtxt">Copio ${esc(f.label)} su ${esc(d)}…</div></div>`;
+    const un = await listen<{ done: number; total: number }>("move-progress", (e) => {
+      const p = e.payload.total ? Math.min(100, (e.payload.done / e.payload.total) * 100) : 0;
+      overlay.querySelector("#mvpct")!.textContent = `${p.toFixed(0)}%`;
+      (overlay.querySelector("#mvbar") as HTMLElement).style.width = `${p}%`;
+      overlay.querySelector("#mvtxt")!.textContent = `${human(e.payload.done)} di ${human(e.payload.total)}`;
+    });
+    try {
+      const m = await invoke<KMoved>("move_known_folder", { id: f.id, dest });
+      toast(`✓ ${f.label} ora è in ${m.to} (${human(m.bytes)} liberati).` + (m.left ? ` ${m.left} elementi in uso sono rimasti in ${m.from}: puoi toglierli dopo un riavvio.` : ""));
+    } catch (e) { toast(String(e)); }
+    un();
+    overlay.remove();
+    drives = await invoke<Drive[]>("list_drives");
+    if (view.kind === "home") showHome();
+  };
 }
 
 // ---------- Spazio nascosto di Windows ----------
