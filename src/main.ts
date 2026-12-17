@@ -61,6 +61,8 @@ const history: string[] = [];               // cartelle visitate, per "Indietro"
 const lastDir = new Map<string, string>();  // ultima cartella aperta per ogni disco
 const selected = new Set<string>();
 const trashed = new Set<string>();      // file già spostati nel Cestino
+let odRoots: string[] = [];             // cartelle di OneDrive
+invoke<string[]>("onedrive_roots").then((r) => (odRoots = r ?? [])).catch(() => {});
 
 const scanFor = (path: string) => scans.find((s) => norm(s.root) === norm(path));
 const rootOf = (dir: string) =>
@@ -359,7 +361,9 @@ function renderTrashBox(after: () => void) {
   if (!box) return;
   if (selected.size === 0) { box.innerHTML = ""; return; }
   const n = selected.size;
+  const inOd = odRoots.length > 0 && [...selected].every((p) => odRoots.some((r) => norm(p) === norm(r) || norm(p).startsWith(norm(r) + "\\")));
   box.innerHTML = `<div class="actions-wrap">
+      ${inOd ? `<button class="btn" id="odfree" title="Restano visibili e su OneDrive, ma non occupano spazio sul PC. Si riscaricano quando li apri (serve internet).">☁️ Lascia solo online (${n})</button>` : ""}
       <button class="btn" id="move">➡️ Sposta su un altro disco (${n})</button>
       <button class="btn danger" id="trash">🗑️ Sposta nel Cestino (${n})</button>
     </div>`;
@@ -378,6 +382,13 @@ function renderTrashBox(after: () => void) {
     };
   };
   box.querySelector<HTMLButtonElement>("#move")!.onclick = () => openMovePanel(box, after);
+  box.querySelector<HTMLButtonElement>("#odfree")?.addEventListener("click", async () => {
+    const out = await invoke<DeleteOutcome[]>("onedrive_free", { paths: [...selected] });
+    const ok = out.filter((o) => o.ok).length, bad = out.filter((o) => !o.ok);
+    selected.clear();
+    toast(`☁️ ${ok} lasciati solo online: OneDrive libera lo spazio entro pochi minuti. Rianalizza il disco per vedere i numeri nuovi.` + (bad.length ? ` ${bad.length} non riusciti: ${bad[0].message}` : ""));
+    after();
+  });
 }
 
 /** Pannello sotto i pulsanti: scegli il disco (o una cartella) dove spostare. */
@@ -869,7 +880,8 @@ async function showSuggestions() {
 
 // ---------- Piano "Mi servono N GB" ----------
 type VideoMove = { paths: string[]; folder: string; bytes: number; dest: string; dest_label: string; dest_free: number };
-type PlanData = { drive: Drive; is_admin: boolean; system_drive: boolean; recycle_bytes: number; caches: CacheReport[]; hidden: Hidden | null; hogs: Hog[]; videos: VideoMove | null; unused_programs: number; unused_programs_bytes: number };
+type OdCand = { path: string; on_disk: number; last_modified: number };
+type PlanData = { onedrive: { root: string; folders: OdCand[] }[]; drive: Drive; is_admin: boolean; system_drive: boolean; recycle_bytes: number; caches: CacheReport[]; hidden: Hidden | null; hogs: Hog[]; videos: VideoMove | null; unused_programs: number; unused_programs_bytes: number };
 type Step = { id: string; title: string; desc: string; bytes: number; level: "green" | "yellow" | "orange"; admin: boolean; viaBin: boolean; manual?: [string, () => void]; upTo?: boolean; run?: () => Promise<unknown> };
 const LEVEL_COLOR: Record<string, string> = { green: "#4ade80", yellow: "#fbbf24", orange: "#fb923c" };
 const GBN = 1e9;
@@ -897,6 +909,12 @@ function planSteps(d: PlanData): Step[] {
   }
   if (d.hidden?.hibernate_bytes) steps.push({ id: "hiber", title: "Spegni l'ibernazione", desc: "Toglie il file hiberfil.sys. Perdi «Iberna» e l'avvio rapido: il PC si accende qualche secondo più lentamente.", bytes: d.hidden.hibernate_bytes, level: "yellow", admin: true, viaBin: false, run: () => invoke("disable_hibernation") });
   if (d.hidden && (d.hidden.restore_points ?? 0) > 1 && (d.hidden.restore_bytes ?? 0) > 0) steps.push({ id: "restore", title: "Elimina i punti di ripristino vecchi", desc: `Tengo il più recente, tolgo gli altri ${(d.hidden.restore_points ?? 1) - 1}.`, bytes: d.hidden.restore_bytes ?? 0, upTo: true, level: "yellow", admin: true, viaBin: false, run: () => invoke("delete_old_restore_points") });
+  // OneDrive: solo le cartelle non toccate da 2 mesi (quelle che usi restano scaricate)
+  const old = d.onedrive.flatMap((o) => o.folders).filter((f) => f.last_modified && Date.now() / 1000 - f.last_modified > 60 * 86400);
+  if (old.length) {
+    const label = (p: string) => p.split(/[\\/]/).pop();
+    steps.push({ id: "onedrive", title: `Lascia solo online ${old.length === 1 ? "1 cartella" : old.length + " cartelle"} di OneDrive`, desc: `${old.slice(0, 4).map((f) => label(f.path)).join(", ")}${old.length > 4 ? "…" : ""}: non le modifichi da almeno 2 mesi. Restano visibili e su OneDrive; si riscaricano quando le apri (serve internet). OneDrive libera lo spazio entro qualche minuto.`, bytes: old.reduce((a, f) => a + f.on_disk, 0), level: "yellow", admin: false, viaBin: false, run: () => invoke("onedrive_free", { paths: old.map((f) => f.path) }) });
+  }
   if (d.videos) { const v = d.videos; steps.push({ id: "videos", title: `Sposta i Video su ${v.dest_label}`, desc: `I file della cartella Video vanno in ${v.dest}. Non perdi niente: cambiano solo posto.`, bytes: v.bytes, level: "orange", admin: false, viaBin: false, run: () => invoke("move_items", { paths: v.paths, dest: v.dest }) }); }
   if (d.unused_programs) steps.push({ id: "programs", title: `Disinstalla i programmi che non usi`, desc: `${d.unused_programs} programmi non usati da più di 6 mesi. Li scegli tu, uno per uno.`, bytes: d.unused_programs_bytes, level: "orange", admin: false, viaBin: false, manual: ["Apri Programmi", () => goTab("programmi", true)] });
   steps.push({ id: "files", title: "File grandi, vecchi e doppi", desc: "Ti mostro i file più pesanti del disco: decidi tu cosa eliminare.", bytes: 0, level: "orange", admin: false, viaBin: false, manual: ["Cosa posso eliminare?", () => goTab("suggerimenti", true)] });

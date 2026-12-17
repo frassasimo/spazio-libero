@@ -538,6 +538,13 @@ struct VideoMove {
 }
 
 #[derive(Serialize)]
+struct OneDrivePlan {
+    root: String,
+    /// Cartelle che occupano spazio sul PC (dalla più pesante).
+    folders: Vec<spazio_core::onedrive::Candidate>,
+}
+
+#[derive(Serialize)]
 struct PlanData {
     drive: drives::Drive,
     is_admin: bool,
@@ -547,6 +554,7 @@ struct PlanData {
     hidden: Option<system::HiddenSpace>,
     hogs: Vec<spazio_core::hogs::Hog>,
     videos: Option<VideoMove>,
+    onedrive: Vec<OneDrivePlan>,
     unused_programs: u64,
     unused_programs_bytes: u64,
 }
@@ -555,10 +563,55 @@ fn on_drive(p: &Path, root: &str) -> bool {
     p.to_string_lossy().to_lowercase().starts_with(&root.to_lowercase())
 }
 
+/// Cartelle OneDrive sul disco `root` e quanto occupano (dalle analisi in memoria,
+/// altrimenti con una scansione veloce che legge solo gli attributi).
+fn onedrive_plan(root: &str, state: &AppState) -> Vec<OneDrivePlan> {
+    spazio_core::onedrive::roots()
+        .into_iter()
+        .filter(|r| on_drive(r, root))
+        .map(|od| {
+            let from_scan = {
+                let scans = state.scans.lock().unwrap();
+                root_for(&scans, &od).and_then(|r| scan::find(&scans[r], r, &od).cloned())
+            };
+            let tree = from_scan.unwrap_or_else(|| scan::scan(&od, &scan::Progress::default()));
+            OneDrivePlan {
+                root: od.to_string_lossy().into_owned(),
+                folders: spazio_core::onedrive::candidates(&tree, &od, 200_000_000),
+            }
+        })
+        .collect()
+}
+
+/// Rende "solo online" file e cartelle di OneDrive (comando ufficiale attrib +U).
+#[tauri::command]
+async fn onedrive_free(paths: Vec<String>) -> Vec<spazio_core::safety::DeleteOutcome> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let roots = spazio_core::onedrive::roots();
+        paths
+            .into_iter()
+            .map(|p| match spazio_core::onedrive::free_up(Path::new(&p), &roots) {
+                Ok(()) => spazio_core::safety::DeleteOutcome { path: p, ok: true, message: "Solo online".into() },
+                Err(e) => spazio_core::safety::DeleteOutcome { path: p, ok: false, message: e },
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Cartelle di OneDrive (per mostrare il pulsante "Lascia solo online").
+#[tauri::command]
+fn onedrive_roots() -> Vec<String> {
+    spazio_core::onedrive::roots().into_iter().map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
 /// Tutte le misure per il piano "Mi servono N GB", raccolte in parallelo.
 #[tauri::command]
-async fn plan_data(drive: String) -> Result<PlanData, String> {
+async fn plan_data(drive: String, app: AppHandle) -> Result<PlanData, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
         let all = drives::list();
         let d = all.iter().find(|x| x.path.eq_ignore_ascii_case(&drive)).cloned().ok_or("Disco non trovato")?;
         let env = Env::from_system();
@@ -600,7 +653,9 @@ async fn plan_data(drive: String) -> Result<PlanData, String> {
             .iter()
             .filter(|p| p.last_used > 0 && now.saturating_sub(p.last_used) > 180 * 86_400 && on_drive(Path::new(&p.drive), &root))
             .collect();
+        let onedrive = onedrive_plan(&root, &state);
         Ok(PlanData {
+            onedrive,
             recycle_bytes: system::recycle_bytes_on(&d.path),
             is_admin: system::is_admin(),
             system_drive,
@@ -760,6 +815,8 @@ pub fn run() {
             windows_hogs,
             run_hog_action,
             plan_data,
+            onedrive_free,
+            onedrive_roots,
             empty_recycle_bin,
             disable_hibernation,
             delete_old_restore_points,
