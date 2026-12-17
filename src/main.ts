@@ -139,7 +139,8 @@ async function showOverview() {
         <div class="name">${d.kind === "removable" ? "🔌" : d.kind === "network" ? "🌐" : "💽"} ${esc(d.label || "Disco locale")} (${esc(d.path.replace(/\\$/, ""))})</div>
         <div class="muted">${mediaLabel(d) || kind[d.kind] || ""}</div>
         <div class="legend2"><span><i style="background:#a78bfa"></i>Occupato ${human(u)}</span><span><i style="background:#26325c"></i>Libero ${human(d.free)}</span></div>
-        ${p > 90 ? `<div class="warn">⚠️ Quasi pieno</div>` : ""}
+        ${p > 90 ? `<div class="warn">⚠️ Quasi pieno${d.media === "ssd" ? `<div class="hnote">Oltre il 90% un SSD scrive i file grandi anche a metà velocità.</div>` : ""}</div>` : ""}
+        <div class="hslot" data-h="${esc(d.path)}">${healthLine(d.path)}</div>
         ${forecastHtml(fcs.find((f) => norm(f.drive) === norm(d.path)))}
         ${(fcs.find((f) => norm(f.drive) === norm(d.path))?.change ?? 0) > 1e9 ? `<button class="btn grew" data-grew="${esc(d.path)}">Cosa è cresciuto?</button>` : ""}
       </div>`;
@@ -155,7 +156,40 @@ async function showOverview() {
     if (scanFor(path)) { history.length = 0; showDir(scanFor(path)!.root, false); } else startScan(path);
   }));
   app.querySelector<HTMLButtonElement>("#toclean")!.onclick = () => goTab("piano", true);
+  if (!healthList) loadHealth().then(() => {
+    if (current !== "panoramica") return;
+    app.querySelectorAll<HTMLElement>(".hslot").forEach((el) => (el.innerHTML = healthLine(el.dataset.h!)));
+  });
   app.querySelector<HTMLButtonElement>("#tosugg")!.onclick = () => goTab("suggerimenti", true);
+}
+
+// ---------- Salute dei dischi (idea 15) ----------
+type DiskHealth = { number: number; name: string; media: string; bus: string; size: number; drives: string[]; wear: number | null; temp: number | null; hours: number | null; errors: number | null; verdict: "ok" | "warn" | "bad" | "unknown"; basic: boolean; notes: string[] };
+let healthList: DiskHealth[] | null = null;
+let healthLoading: Promise<DiskHealth[]> | null = null;
+function loadHealth(): Promise<DiskHealth[]> {
+  if (healthList) return Promise.resolve(healthList);
+  healthLoading ??= invoke<DiskHealth[]>("disk_health").catch(() => [] as DiskHealth[]).then((h) => (healthList = h));
+  return healthLoading;
+}
+const RANK: Record<string, number> = { bad: 3, warn: 2, ok: 1, unknown: 0 };
+function healthFor(drive: string): DiskHealth | undefined {
+  return (healthList ?? []).filter((h) => h.drives.some((d) => norm(d) === norm(drive))).sort((a, b) => RANK[b.verdict] - RANK[a.verdict])[0];
+}
+/** Riga "Salute" per un disco: giudizio, usura, temperatura, ore di accensione. */
+function healthLine(drive: string): string {
+  const h = healthFor(drive);
+  if (!h) return "";
+  const label = { ok: "buona", warn: "da controllare", bad: "a rischio", unknown: "non disponibile" }[h.verdict];
+  const bits = [h.wear !== null ? `usura ${h.wear}%` : "", h.temp !== null ? `${h.temp}&nbsp;°C` : "", h.hours !== null ? `${num(Math.round(h.hours / 24))} giorni acceso` : ""].filter(Boolean);
+  const tip = [h.name, ...h.notes].filter(Boolean).join("\n");
+  return `<div class="health ${h.verdict}" title="${esc(tip)}">🩺 Salute ${label}${bits.length ? ` · ${bits.join(" · ")}` : ""}
+    ${h.verdict === "warn" || h.verdict === "bad" ? `<div class="hnote">${esc(h.notes[0] ?? "")}</div>` : ""}</div>`;
+}
+/** Avviso prima di spostare file su un disco con problemi ("" se va bene o non si sa). */
+function healthWarning(drive: string): string {
+  const h = healthFor(drive);
+  return h && (h.verdict === "warn" || h.verdict === "bad") ? h.notes[0] ?? "Questo disco ha dei problemi." : "";
 }
 
 // ---------- Dischi ----------
@@ -466,7 +500,7 @@ function renderTrashBox(after: () => void) {
 /** Pannello sotto i pulsanti: scegli il disco (o una cartella) dove spostare. */
 async function openMovePanel(box: HTMLElement, after: () => void) {
   box.querySelector(".movepanel")?.remove();
-  const ds = await invoke<Drive[]>("list_drives");
+  const [ds] = await Promise.all([invoke<Drive[]>("list_drives"), loadHealth()]);
   const first = [...selected][0] ?? "";
   const here = ds.find((d) => norm(first).startsWith(norm(d.path)));
   const others = ds.filter((d) => d !== here && d.kind !== "cdrom");
@@ -475,7 +509,7 @@ async function openMovePanel(box: HTMLElement, after: () => void) {
   panel.innerHTML = `<div class="muted" style="margin-bottom:8px">Dove li sposto?</div>
     ${others.map((d) => `<button class="mv-drive" data-path="${esc(d.path)}">
         <span style="font-size:22px">${d.kind === "removable" ? "🔌" : d.kind === "network" ? "🌐" : "💽"}</span>
-        <span class="mv-main"><b>${esc(d.label || "Disco")} (${esc(d.path.replace(/\\$/, ""))})</b><span class="muted">${human(d.free)} liberi</span></span></button>`).join("")
+        <span class="mv-main"><b>${esc(d.label || "Disco")} (${esc(d.path.replace(/\\$/, ""))})</b><span class="muted">${human(d.free)} liberi</span>${healthWarning(d.path) ? `<span class="hwarn">⚠️ ${esc(healthWarning(d.path))}</span>` : ""}</span></button>`).join("")
       || `<div class="muted">Nessun altro disco collegato.</div>`}
     <button class="mv-drive" id="pick"><span style="font-size:22px">📂</span><span class="mv-main"><b>Scegli una cartella…</b><span class="muted">anche sullo stesso disco</span></span></button>
     <div class="muted" style="margin-top:8px">Sui dischi li metto nella cartella «Spostati da SpazioLibero».</div>`;
@@ -483,7 +517,13 @@ async function openMovePanel(box: HTMLElement, after: () => void) {
   const close = (e: MouseEvent) => { if (!box.contains(e.target as Node)) { panel.remove(); document.removeEventListener("mousedown", close); } };
   setTimeout(() => document.addEventListener("mousedown", close));
   panel.querySelectorAll<HTMLButtonElement>(".mv-drive[data-path]").forEach((b) => {
-    b.onclick = () => doMove(b.dataset.path!.replace(/[\\/]?$/, "\\") + "Spostati da SpazioLibero", after);
+    b.onclick = () => {
+      const go = () => doMove(b.dataset.path!.replace(/[\\/]?$/, "\\") + "Spostati da SpazioLibero", after);
+      if (!healthWarning(b.dataset.path!) || b.dataset.sure) return go();
+      // Disco con problemi: chiede una seconda conferma prima di spostarci sopra i file.
+      b.dataset.sure = "1";
+      b.querySelector(".mv-main")!.insertAdjacentHTML("beforeend", `<span class="hwarn"><b>Clicca di nuovo per spostare lo stesso.</b></span>`);
+    };
   });
   panel.querySelector<HTMLButtonElement>("#pick")!.onclick = async () => {
     const { open } = await import("@tauri-apps/plugin-dialog");
@@ -525,7 +565,7 @@ const KF_ICON: Record<string, string> = { documents: "📄", downloads: "⬇️"
 async function renderKnownFolders() {
   const box = app.querySelector<HTMLElement>("#kfolders");
   if (!box) return;
-  const { folders, targets } = await invoke<{ folders: KFolder[]; targets: Drive[] }>("known_folders");
+  const [{ folders, targets }] = await Promise.all([invoke<{ folders: KFolder[]; targets: Drive[] }>("known_folders"), loadHealth()]);
   if (!app.querySelector("#kfolders") || !folders.length) return;
   const rows = folders.map((f) => {
     const dests = targets.filter((d) => norm(d.path) !== norm(f.drive));
@@ -558,7 +598,8 @@ function confirmKnownMove(f: KFolder, dest: string) {
     <ul class="muted" style="margin:12px 0 0 18px;padding:0;line-height:1.6">
       <li>Chiudi i programmi che usano file di questa cartella.</li>
       <li>Se la copia non riesce, l'originale resta com'era.</li>
-      <li>Libera circa ${human(f.size)} su ${esc(f.drive.replace(/\\$/, ""))}.</li></ul>
+      <li>Libera circa ${human(f.size)} su ${esc(f.drive.replace(/\\$/, ""))}.</li>
+      ${healthWarning(dest) ? `<li class="hwarn">⚠️ ${esc(healthWarning(dest))}</li>` : ""}</ul>
     <div class="actions" style="margin-top:16px;justify-content:flex-end"><button class="btn" id="no">Annulla</button><button class="btn primary" id="yes">Sposta</button></div></div>`;
   document.body.appendChild(overlay);
   overlay.querySelector<HTMLButtonElement>("#no")!.onclick = () => overlay.remove();

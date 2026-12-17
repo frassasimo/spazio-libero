@@ -582,6 +582,12 @@ async fn compress_folder(path: String, on: bool, app: AppHandle) -> Result<spazi
     .map_err(|e| e.to_string())?
 }
 
+/// Salute dei dischi fisici (usura, temperatura, errori) letta da Windows.
+#[tauri::command]
+async fn disk_health() -> Vec<spazio_core::health::DiskHealth> {
+    tauri::async_runtime::spawn_blocking(spazio_core::health::check).await.unwrap_or_default()
+}
+
 /// Quanto spazio SpazioLibero ha liberato in tutto.
 #[tauri::command]
 fn freed_total(app: AppHandle) -> hist::Freed {
@@ -1028,6 +1034,7 @@ pub fn run() {
             compress_folder,
             compressed_folders,
             freed_total,
+            disk_health,
             open_game_launcher,
             auto::get_settings,
             auto::set_settings,

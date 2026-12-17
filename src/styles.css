@@ -286,3 +286,11 @@ body.simple:not(.showall) aside button[data-tab]:not([data-tab=panoramica]):not(
 .choice b { display: block; }
 .wdrive { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .wdrive:last-child { border-bottom: none; }
+
+/* ---------- Salute dei dischi (idea 15) ---------- */
+.health { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+.health.ok { color: #86efac; }
+.health.warn { color: var(--amber); }
+.health.bad { color: #f87171; font-weight: 650; }
+.hnote { font-size: 12px; font-weight: 400; margin-top: 2px; opacity: .9; }
+.hwarn { display: block; color: var(--amber); font-size: 12px; margin-top: 2px; }
