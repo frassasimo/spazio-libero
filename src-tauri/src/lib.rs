@@ -499,6 +499,28 @@ async fn list_programs() -> Vec<spazio_core::programs::Program> {
     spazio_core::programs::list(env.windir.as_deref())
 }
 
+/// Giochi di Steam ed Epic con spazio, disco e ultima partita.
+#[tauri::command]
+async fn list_games() -> Vec<spazio_core::games::Game> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let env = Env::from_system();
+        spazio_core::games::list(
+            spazio_core::cleaner::steam_path().as_deref(),
+            spazio_core::games::epic_manifests().as_deref(),
+            env.windir.as_deref(),
+        )
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Apre il gioco nel suo launcher (Steam: pagina del gioco o disinstalla; Epic: libreria).
+#[tauri::command]
+fn open_game_launcher(launcher: String, id: String, action: String) -> Result<(), String> {
+    let url = spazio_core::games::launcher_url(&launcher, &id, &action).ok_or("Gioco non valido")?;
+    std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Avvia il disinstallatore ufficiale del programma (chiede conferma lui stesso).
 #[tauri::command]
 fn uninstall_program(id: String) -> Result<(), String> {
@@ -903,6 +925,8 @@ pub fn run() {
             is_admin,
             relaunch_as_admin,
             uninstall_program,
+            list_games,
+            open_game_launcher,
             auto::get_settings,
             auto::set_settings,
             auto::auto_clean_now,

@@ -12,6 +12,7 @@ pub mod history;
 pub mod hogs;
 pub mod knownfolders;
 pub mod folders;
+pub mod games;
 pub mod mover;
 pub mod onedrive;
 pub mod photos;

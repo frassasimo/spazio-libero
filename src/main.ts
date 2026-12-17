@@ -824,6 +824,78 @@ async function showPrograms(reload = false) {
   });
 }
 
+// ---------- Giochi ----------
+type Game = { launcher: "steam" | "epic"; id: string; name: string; path: string; size: number; drive: string; last_played: number; played_source: string; shader_bytes: number };
+let games: Game[] | null = null;
+let gameSort = "size";
+const UNPLAYED_DAYS = 90;
+async function showGames(reload = false) {
+  const head = `<h2>Giochi</h2><div class="sub">I giochi di Steam ed Epic, dal più pesante. Per disinstallarli o spostarli su un altro disco ti porto nel launcher: così salvataggi e aggiornamenti restano a posto.</div>`;
+  if (!games || reload) {
+    app.innerHTML = `${head}<div class="loader indet"><div></div></div>`;
+    games = await invoke<Game[]>("list_games");
+    if (current !== "giochi") return;
+  }
+  if (!drives.length) drives = await invoke<Drive[]>("list_drives");
+  if (!games.length) {
+    app.innerHTML = `${head}<div class="scanbox"><div class="bignum">🎮</div><div class="muted">Non ho trovato giochi di Steam o Epic su questo PC.</div></div>`;
+    return;
+  }
+  const now = Date.now() / 1000;
+  const unplayed = (g: Game) => g.last_played > 0 && now - g.last_played > UNPLAYED_DAYS * DAY;
+  const old = games.filter(unplayed);
+  const driveOf = (g: Game) => drives.find((d) => norm(d.path) === norm(g.drive));
+  const hdd = drives.find((d) => d.kind === "fixed" && d.media === "hdd");
+  const shaders = games.reduce((a, g) => a + g.shader_bytes, 0);
+  const noDate = games.some((g) => !g.last_played);
+  let list = [...games];
+  if (gameSort === "played") list.sort((a, b) => (a.last_played || 9e12) - (b.last_played || 9e12));
+  if (gameSort === "name") list.sort((a, b) => a.name.localeCompare(b.name));
+  const max = Math.max(...games.map((g) => g.size), 1);
+  app.innerHTML = `${head}
+    <div class="hero"><div><div class="muted">${games.length} ${games.length === 1 ? "gioco occupa" : "giochi occupano"}</div><div class="bignum">${human(games.reduce((a, g) => a + g.size, 0))}</div></div>
+      ${old.length ? `<div style="margin-left:24px"><div class="muted">Non giocati da più di 3 mesi</div><div class="bignum" style="color:var(--amber)">${old.length} · ${human(old.reduce((a, g) => a + g.size, 0))}</div></div>` : ""}
+      <span style="flex:1"></span><button class="btn" id="reload">↻ Aggiorna</button></div>
+    ${noDate ? `<div class="muted" style="margin-bottom:10px">ℹ️ Steam registra l'ultima partita; per gli altri giochi la vedo solo aprendo SpazioLibero come amministratore.</div>` : ""}
+    <div class="toolbar"><select id="gsort"><option value="size">Ordina: più pesanti</option><option value="played">Ordina: giocati meno di recente</option><option value="name">Ordina: nome</option></select>
+      <span style="flex:1"></span>${shaders ? `<span class="muted">Cache shader dei giochi: ${human(shaders)}</span><button class="btn" id="shaders">🧹 Pulisci cache shader</button>` : ""}</div>
+    <div class="list">${list.map((g) => {
+      const d = driveOf(g), o = unplayed(g);
+      const ssdHint = o && d?.media === "ssd" && hdd && norm(hdd.path) !== norm(g.drive) && g.size > 10e9;
+      const played = g.last_played ? `<span style="color:${o ? "var(--amber)" : "inherit"}">${g.played_source === "avvio" ? "avviato" : "giocato"} ${ago(g.last_played)}</span>` : "ultima partita sconosciuta";
+      return `<div class="row">
+        <div class="ic" style="width:40px;height:40px;border-radius:10px;display:grid;place-items:center;background:${g.launcher === "steam" ? "#60a5fa22" : "#a78bfa22"};font-size:20px;flex-shrink:0">🎮</div>
+        <div class="main"><div class="t">${esc(g.name)} <span class="muted">${g.launcher === "steam" ? "Steam" : "Epic"}</span></div>
+          <div class="muted">${g.drive ? `<span class="dbadge ${d?.media ?? ""}">${d?.media === "hdd" ? "🖴" : "💽"} ${esc(g.drive.replace(/\\$/, ""))}${mediaLabel(d) ? " · " + mediaLabel(d) : ""}</span> ` : ""}${played}</div>
+          ${ssdHint ? `<div class="muted" style="color:var(--amber)">Non ci giochi da mesi ed è sull'SSD: puoi spostarlo su ${esc(hdd!.path.replace(/\\$/, ""))} (disco meccanico) dal launcher.</div>` : ""}
+          <div class="share" style="height:4px;background:#0b1020;border-radius:99px;margin-top:6px;max-width:320px"><div style="height:100%;border-radius:99px;width:${(g.size / max) * 100}%;background:linear-gradient(90deg,#60a5fa,#a78bfa)"></div></div></div>
+        <div class="num">${human(g.size)}</div>
+        <div class="btns"><button class="btn" data-g="${esc(g.id)}" data-l="${g.launcher}" data-a="move">${g.launcher === "steam" ? "Sposta…" : "Apri Epic"}</button>
+          ${g.launcher === "steam" ? `<button class="btn" data-g="${esc(g.id)}" data-l="steam" data-a="uninstall">🗑️ Disinstalla</button>` : ""}</div>
+      </div>`;
+    }).join("")}</div>
+    <div class="muted">Steam: <b>Sposta…</b> apre la pagina del gioco: ⚙️ › Proprietà › File installati › Sposta cartella. Epic: Libreria › ⋯ › Gestisci › Sposta o Disinstalla. Xbox e Game Pass non si leggono: gestiscili dall'app Xbox.</div>`;
+  const gs = app.querySelector<HTMLSelectElement>("#gsort")!;
+  gs.value = gameSort;
+  gs.onchange = () => { gameSort = gs.value; showGames(); };
+  app.querySelector<HTMLButtonElement>("#reload")!.onclick = () => showGames(true);
+  app.querySelector<HTMLButtonElement>("#shaders")?.addEventListener("click", async () => {
+    const r = await invoke<CleanResult[]>("clean_caches", { ids: ["steam", "directx_shader"] }).catch((e) => { toast(String(e)); return [] as CleanResult[]; });
+    const freed = r.reduce((a, x) => a + x.freed + x.in_bin, 0);
+    const blocked = r.find((x) => x.blocked)?.blocked;
+    toast(`✓ Cache shader pulite: ${human(freed)}. I giochi le ricreano al primo avvio.` + (blocked ? ` ${blocked}` : ""));
+    showGames(true);
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-g]").forEach((b) => {
+    b.onclick = () => {
+      const go = () => invoke("open_game_launcher", { launcher: b.dataset.l, id: b.dataset.g, action: b.dataset.a }).catch((e) => toast(String(e)));
+      if (b.dataset.a !== "uninstall") return go();
+      go();
+      toast("Si è aperto Steam: conferma lì la disinstallazione, poi premi «Aggiorna».");
+    };
+  });
+}
+
 // ---------- Foto e video doppi ----------
 type Photo = { path: string; size: number; modified: number; width: number; height: number; thumb: string; keep: boolean };
 type PGroup = { kind: "identical" | "similar"; category: string; wasted: number; items: Photo[] };
@@ -1230,7 +1302,7 @@ function showDischi() {
   showHome();
 
 }
-const views: Record<string, () => void> = { panoramica: showOverview, piano: () => showPlan(), dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), foto: () => showPhotos(), impostazioni: showSettings, cestino: showBin, suggerimenti: showSuggestions };
+const views: Record<string, () => void> = { panoramica: showOverview, piano: () => showPlan(), dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), giochi: () => showGames(), foto: () => showPhotos(), impostazioni: showSettings, cestino: showBin, suggerimenti: showSuggestions };
 function goTab(tab: string, render = false) {
   if (tab !== current) { selected.clear(); photoPreselect = true; }
   current = tab;
@@ -1298,6 +1370,7 @@ const SECTION_TIPS: Record<string, string> = {
   dischi: "Clicca una cartella per entrarci. Spunta un file e ti dico se si può eliminare, oppure spostalo su un altro disco.",
   pulizia: "Le voci con il pallino <span style='color:#4ade80'>verde</span> sono sicure: puoi pulirle senza pensarci.",
   programmi: "I programmi in giallo non li usi da più di 6 mesi: sono i primi candidati da disinstallare.",
+  giochi: "I giochi in giallo non li apri da più di 3 mesi. Se sono sull'SSD, spostali sul disco meccanico dal launcher: si riscaricano solo se li disinstalli.",
   foto: "Ho già selezionato le copie peggiori: quella con ⭐ resta. Controlla le anteprime e premi «Sposta nel Cestino».",
   suggerimenti: "Questi file sono grandi, vecchi o doppi. Spunta quelli che non ti servono: finiscono nel Cestino, quindi puoi sempre recuperarli.",
   cestino: "Nel Cestino i file occupano ancora spazio! Se sei sicuro, eliminali per sempre. Se hai sbagliato, «Rimetti a posto». Quello con ♻️ l'ho messo io: si svuota da solo dopo 7 giorni.",

@@ -288,7 +288,7 @@ pub fn known_targets(env: &Env) -> Vec<CacheTarget> {
 }
 
 /// Cartella di Steam, dal registro.
-fn steam_path() -> Option<PathBuf> {
+pub fn steam_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let k = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey("Software\\Valve\\Steam").ok()?;
