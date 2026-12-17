@@ -56,7 +56,8 @@ let drives: Drive[] = [];
 let scans: ScanInfo[] = [];                 // analisi in memoria
 let scanning: string | null = null;         // radice in analisi
 let progress = { files: 0, bytes: 0 };
-let view: { kind: "home" } | { kind: "scan" } | { kind: "dir"; dir: string } = { kind: "home" };
+type SearchQuery = { text?: string; category?: string; min_size?: number; older_days?: number; downloads?: boolean; folders?: boolean; limit?: number };
+let view: { kind: "home" } | { kind: "scan" } | { kind: "dir"; dir: string } | { kind: "search"; dir: string; query: SearchQuery; title: string } = { kind: "home" };
 const history: string[] = [];               // cartelle visitate, per "Indietro"
 const lastDir = new Map<string, string>();  // ultima cartella aperta per ogni disco
 const selected = new Set<string>();
@@ -284,7 +285,9 @@ async function showDir(dir: string, push = true) {
       <button class="btn" id="up" ${norm(dir) === norm(root) ? "disabled" : ""}>↑ Su</button>
       <button class="btn" id="home">💽 Tutti i dischi</button>
       <span style="width:6px"></span>${crumbs(root, dir)}
+      <span style="flex:1"></span><input type="search" id="find" placeholder="🔎 Cerca qui dentro…" size="22">
     </div>
+    <div class="presets">${SEARCH_PRESETS.map((p, i) => `<button class="chip" data-preset="${i}">${p.title}</button>`).join("")}</div>
     <div class="summary"><span class="bignum">${human(total)}</span><span class="muted" title="Occupa sul disco: lo spazio che si libera davvero. Dimensione dei file: quanto pesano i file, come li vede Esplora file.">occupa sul disco${Math.abs(filesTotal - total) > 1e6 ? ` · ${human(filesTotal)} di file` : ""} · ${num(items.length)} elementi · dal più pesante${cloudTotal ? ` · ☁️ ${human(cloudTotal)} solo su OneDrive` : ""}</span>
       ${gr.total !== null && Math.abs(gr.total) >= 100e6 ? `<span class="growth ${gr.total > 0 ? "up" : "down"}" title="Rispetto all'analisi del ${date(gr.since)}">${gr.total > 0 ? "▲ +" : "▼ −"}${human(Math.abs(gr.total))} ${since}</span>` : ""}
       <span style="flex:1"></span><span id="trashbox"></span></div>
@@ -318,12 +321,65 @@ async function showDir(dir: string, push = true) {
   app.querySelector<HTMLButtonElement>("#home")!.onclick = showHome;
   app.querySelectorAll<HTMLElement>(".crumb").forEach((a) => (a.onclick = () => showDir(a.dataset.dir!)));
   app.querySelectorAll<HTMLElement>("[data-go]").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showDir(a.dataset.go!); }));
+  app.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((b) => (b.onclick = () => { const p = SEARCH_PRESETS[Number(b.dataset.preset)]; showSearch(dir, p.query, p.title); }));
+  const find = app.querySelector<HTMLInputElement>("#find")!;
+  find.onkeydown = (e) => { if (e.key === "Enter" && find.value.trim()) showSearch(dir, { text: find.value.trim(), folders: true }, `Risultati per «${find.value.trim()}»`); };
   app.querySelectorAll<HTMLElement>(".tile").forEach((t) => {
     const cb = t.querySelector("input")!;
     cb.onclick = (ev) => { ev.stopPropagation(); toggle(t.dataset.path!, cb.checked); t.classList.toggle("sel", cb.checked); };
     if (t.dataset.dir === "true") t.onclick = () => showDir(t.dataset.path!);
   });
   renderTrashBox(() => showDir(dir, false));
+}
+
+// ---------- Cerca e "i 100 file più grandi" ----------
+const SEARCH_PRESETS: { title: string; query: SearchQuery }[] = [
+  { title: "🏆 I 100 file più grandi", query: { limit: 100 } },
+  { title: "🎬 Video oltre 1 GB", query: { category: "video", min_size: 1e9 } },
+  { title: "🕸️ Non modificati da un anno (oltre 100 MB)", query: { older_days: 365, min_size: 100e6 } },
+  { title: "📥 Nei Download", query: { downloads: true, min_size: 1e6 } },
+];
+type Hit = { path: string; name: string; on_disk: number; size: number; cloud_bytes: number; modified: number; is_dir: boolean; category: string };
+let searchSort: "size" | "date" = "size";
+async function showSearch(dir: string, query: SearchQuery, title: string) {
+  const root = rootOf(dir);
+  if (!root) return showHome();
+  let hits: Hit[];
+  try { hits = await invoke<Hit[]>("search_files", { path: dir, query }); } catch (e) { toast(String(e)); return; }
+  hits = hits.filter((h) => !trashed.has(h.path));
+  if (searchSort === "date") hits = [...hits].sort((a, b) => (a.modified || 9e12) - (b.modified || 9e12));
+  view = { kind: "search", dir, query, title };
+  const parent = (p: string) => p.replace(/[\\/][^\\/]*$/, "");
+  const total = hits.reduce((a, h) => a + h.on_disk, 0);
+  app.innerHTML = `<div class="navbar">
+      <button class="btn" id="back">← Torna alla cartella</button>
+      <span style="width:6px"></span>${crumbs(root, dir)}
+      <span style="flex:1"></span><input type="search" id="find" placeholder="🔎 Cerca qui dentro…" size="22" value="${esc(query.text ?? "")}">
+    </div>
+    <div class="presets">${SEARCH_PRESETS.map((p, i) => `<button class="chip ${p.title === title ? "on" : ""}" data-preset="${i}">${p.title}</button>`).join("")}</div>
+    <div class="summary"><span class="bignum">${human(total)}</span><span class="muted">${esc(title)} · ${num(hits.length)} ${hits.length === 1 ? "risultato" : "risultati"}${hits.length >= (query.limit || 500) ? " (i più pesanti)" : ""}</span>
+      <select id="ssort"><option value="size">Ordina: più pesanti</option><option value="date">Ordina: più vecchi</option></select>
+      <span style="flex:1"></span><span id="trashbox"></span></div>
+    ${hits.length ? "" : `<p class="muted">Nessun risultato.</p>`}
+    <div class="list">${hits.map((h) => `<label class="row">
+      <input type="checkbox" data-path="${esc(h.path)}" ${selected.has(h.path) ? "checked" : ""}>
+      <span style="font-size:20px">${cat(h.category).ic}</span>
+      <div class="main"><div class="t">${esc(h.name)}${h.cloud_bytes ? ` <span class="muted">☁️ solo online</span>` : ""}</div>
+        <div class="muted"><a href="#" class="inlink" data-dir="${esc(h.is_dir ? h.path : parent(h.path))}">${esc(h.is_dir ? h.path : parent(h.path))}</a> · modificato il ${date(h.modified)}</div></div>
+      <div class="num">${human(h.on_disk)}</div></label>`).join("")}</div>`;
+  const ss = app.querySelector<HTMLSelectElement>("#ssort")!;
+  ss.value = searchSort;
+  ss.onchange = () => { searchSort = ss.value as "size" | "date"; showSearch(dir, query, title); };
+  app.querySelector<HTMLButtonElement>("#back")!.onclick = () => showDir(dir, false);
+  app.querySelectorAll<HTMLElement>(".crumb").forEach((a) => (a.onclick = () => showDir(a.dataset.dir!)));
+  app.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((b) => (b.onclick = () => { const p = SEARCH_PRESETS[Number(b.dataset.preset)]; showSearch(dir, p.query, p.title); }));
+  app.querySelectorAll<HTMLElement>(".inlink").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showDir(a.dataset.dir!); }));
+  const find = app.querySelector<HTMLInputElement>("#find")!;
+  find.onkeydown = (e) => { if (e.key === "Enter") find.value.trim() ? showSearch(dir, { text: find.value.trim(), folders: true }, `Risultati per «${find.value.trim()}»`) : showDir(dir, false); };
+  app.querySelectorAll<HTMLInputElement>("input[data-path]").forEach((cb) => {
+    cb.onchange = () => { cb.checked ? selected.add(cb.dataset.path!) : selected.delete(cb.dataset.path!); if (cb.checked) botAdvise(cb.dataset.path!); renderTrashBox(() => showSearch(dir, query, title)); };
+  });
+  renderTrashBox(() => showSearch(dir, query, title));
 }
 
 /** "da lunedì", "da ieri", "dal 3/12". */
@@ -352,7 +408,7 @@ function sizeNote(i: Item, allCloud: boolean): string {
 function toggle(path: string, on: boolean) {
   on ? selected.add(path) : selected.delete(path);
   if (on) botAdvise(path);
-  renderTrashBox(() => view.kind === "dir" && showDir(view.dir, false));
+  renderTrashBox(() => { if (view.kind === "dir") showDir(view.dir, false); });
 }
 
 /** Azioni sugli elementi selezionati: Cestino (con conferma) o spostamento su un altro disco. */
@@ -1063,6 +1119,7 @@ function showDischi() {
   // Tornando alla sezione si ritrova la pagina dov'eri.
   if (view.kind === "scan" && scanning) return showScan();
   if (view.kind === "dir") return showDir(view.dir, false);
+  if (view.kind === "search") return showSearch(view.dir, view.query, view.title);
   showHome();
 
 }

@@ -61,9 +61,9 @@ button.btn:active { transform: scale(.97); }
 button.btn:disabled { opacity: .5; cursor: default; }
 button.primary { background: linear-gradient(135deg, var(--sky2), #6366f1); border: none; color: #fff; font-weight: 600; }
 button.danger { background: linear-gradient(135deg, #ef4444, #db2777); border: none; color: #fff; font-weight: 600; }
-input[type=text] { font: inherit; background: var(--bg2); border: 1px solid var(--line); color: var(--text);
+input[type=text], input[type=search], input[type=number] { font: inherit; background: var(--bg2); border: 1px solid var(--line); color: var(--text);
   border-radius: 10px; padding: 8px 12px; outline: none; }
-input[type=text]:focus { border-color: var(--sky2); }
+input[type=text]:focus, input[type=search]:focus, input[type=number]:focus { border-color: var(--sky2); }
 input[type=checkbox] { accent-color: var(--sky2); width: 16px; height: 16px; }
 
 /* Dischi */
@@ -258,3 +258,9 @@ main { padding-bottom: 110px; }
 .ours { font-size: 12px; font-weight: 500; color: var(--sky); background: #7dd3fc1a; border: 1px solid #7dd3fc44; border-radius: 99px; padding: 1px 8px; margin-left: 6px; }
 .mini.rights { font-size: 10px; opacity: .6; margin-top: 2px; }
 body.collapsed .mini.rights { display: none; }
+/* Cerca */
+.presets { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 14px; }
+.chip.on { border-color: var(--sky); background: #7dd3fc1a; }
+.inlink { color: var(--muted); text-decoration: none; }
+.inlink:hover { color: var(--sky); text-decoration: underline; }
+.navbar input[type=search] { min-width: 200px; }

@@ -227,6 +227,17 @@ async fn forecasts(app: AppHandle) -> Vec<spazio_core::history::Forecast> {
     tauri::async_runtime::spawn_blocking(move || hist::forecasts(&app)).await.unwrap_or_default()
 }
 
+/// Cerca dentro una cartella già analizzata (anche "i 100 file più grandi").
+#[tauri::command]
+fn search_files(path: String, mut query: spazio_core::search::Query, state: State<'_, AppState>) -> Result<Vec<spazio_core::search::Hit>, String> {
+    let scans = state.scans.lock().unwrap();
+    let dir = PathBuf::from(&path);
+    let root = root_for(&scans, &dir).ok_or("Prima analizza questo disco")?;
+    let node = scan::find(&scans[root], root, &dir).ok_or("Cartella non trovata")?;
+    query.now = hist::now();
+    Ok(spazio_core::search::search(node, &dir, &query))
+}
+
 /// Spazio per tipo di file dentro una cartella già analizzata.
 #[tauri::command]
 fn dir_categories(path: String, state: State<'_, AppState>) -> Result<Vec<(spazio_core::category::Category, u64)>, String> {
@@ -796,6 +807,7 @@ pub fn run() {
             list_dir,
             dir_categories,
             dir_growth,
+            search_files,
             forecasts,
             move_items,
             recycle_list,

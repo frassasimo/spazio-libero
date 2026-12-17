@@ -18,6 +18,7 @@ pub mod programs;
 pub mod recycle;
 pub mod safety;
 pub mod scan;
+pub mod search;
 pub mod suggest;
 pub mod system;
 pub mod undo;
