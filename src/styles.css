@@ -218,3 +218,8 @@ aside button:disabled { opacity: 1; }
 @keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
 @keyframes glow { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 main { padding-bottom: 110px; }
+/* Mangia-spazio di Windows */
+.hog .hogdot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; box-shadow: 0 0 10px currentColor; }
+.hog .hogact { flex-shrink: 0; max-width: 300px; text-align: right; }
+.hog .hogask { font-size: 13px; display: grid; gap: 6px; }
+#hogs { margin-top: 8px; }

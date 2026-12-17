@@ -429,6 +429,49 @@ async function renderHidden() {
   });
 }
 
+// ---------- Mangia-spazio di Windows ----------
+type HogAction = { id: string; label: string; confirm: string; needs_admin: boolean; slow: boolean; opens_settings: boolean };
+type Hog = { id: string; name: string; bytes: number | null; freeable: number | null; level: "ok" | "info" | "warn" | "bad"; text: string; action: HogAction | null };
+const HOG_DOT: Record<string, string> = { ok: "#4ade80", info: "#7dd3fc", warn: "#fbbf24", bad: "#f87171" };
+let hogsCache: Hog[] | null = null;
+async function renderHogs(reload = false) {
+  const box = app.querySelector<HTMLElement>("#hogs");
+  if (!box) return;
+  if (!hogsCache || reload) hogsCache = await invoke<Hog[]>("windows_hogs");
+  const admin = await invoke<boolean>("is_admin");
+  if (!app.querySelector("#hogs")) return;
+  const hogs = hogsCache;
+  const freeable = hogs.reduce((a, h) => a + (h.action && !h.action.opens_settings ? h.freeable ?? 0 : 0), 0);
+  box.innerHTML = `<h3>🐘 Mangia-spazio di Windows${freeable ? ` · fino a ${human(freeable)} da liberare` : ""}</h3>
+    <div class="muted" style="margin:-4px 0 10px">Guasti e sprechi noti di Windows. Uso solo i comandi ufficiali di Microsoft, e sempre dopo la tua conferma.</div>
+    <div class="list">${hogs.map((h) => `<div class="row hog" data-id="${h.id}">
+      <span class="hogdot" style="background:${HOG_DOT[h.level]}"></span>
+      <div class="main"><div class="t">${esc(h.name)}${h.bytes !== null ? ` · ${human(h.bytes)}` : ""}</div><div class="muted">${esc(h.text)}</div></div>
+      <div class="hogact">${h.action ? (h.action.needs_admin && !admin
+        ? `<a href="#" class="adm">Apri come amministratore</a>`
+        : `<button class="btn ${h.action.opens_settings ? "" : "primary"}" data-act="${h.action.id}">${esc(h.action.label)}</button>`) : ""}</div>
+    </div>`).join("")}</div>
+    <div class="toolbar"><button class="btn" id="hogsre">↻ Ricontrolla</button></div>`;
+  box.querySelector<HTMLButtonElement>("#hogsre")!.onclick = () => { box.querySelector<HTMLElement>(".list")!.style.opacity = "0.5"; renderHogs(true); };
+  box.querySelectorAll<HTMLElement>(".adm").forEach((a) => (a.onclick = (e) => { e.preventDefault(); invoke("relaunch_as_admin").catch((x) => toast(String(x))); }));
+  box.querySelectorAll<HTMLButtonElement>("[data-act]").forEach((b) => {
+    const h = hogs.find((x) => x.action?.id === b.dataset.act)!;
+    const act = h.action!;
+    b.onclick = async () => {
+      if (act.id === "open_programs") return goTab("programmi", true);
+      if (act.opens_settings) { invoke("run_hog_action", { id: act.id }).catch((e) => toast(String(e))); return; }
+      const cell = b.parentElement!;
+      cell.innerHTML = `<div class="hogask">${esc(act.confirm)}<div><button class="btn danger" data-y>Sì</button> <button class="btn" data-n>No</button></div></div>`;
+      cell.querySelector<HTMLButtonElement>("[data-n]")!.onclick = () => renderHogs();
+      cell.querySelector<HTMLButtonElement>("[data-y]")!.onclick = async () => {
+        cell.innerHTML = `<span class="muted">${act.slow ? "⏳ In corso, può durare diversi minuti…" : "⏳ In corso…"}</span>`;
+        try { toast("✓ " + await invoke<string>("run_hog_action", { id: act.id })); } catch (e) { toast(String(e)); }
+        renderHogs(true);
+      };
+    };
+  });
+}
+
 async function updateAdminButton() {
   const el = document.querySelector<HTMLElement>("#admin")!;
   if (await invoke<boolean>("is_admin")) { el.innerHTML = `<button disabled title="Stai usando SpazioLibero come amministratore" style="cursor:default;color:var(--green)"><span class="ico">🛡️</span><span class="lbl">Amministratore attivo</span></button>`; return; }
@@ -452,8 +495,10 @@ async function showCleaner() {
       <span class="dot ${r.safety}"></span>
       <div class="main"><div class="t">${esc(r.name)}</div><div class="muted">${esc(r.description)}${r.close_app ? ` Chiudi ${esc(r.close_app)} prima di pulire.` : ""}${r.needs_admin ? " Serve l'amministratore per pulire tutto." : ""}</div></div>
       <div class="num">${human(r.size)}<div class="muted">${num(r.files)} file</div></div></label>`).join("")}</div>
-    <div id="hidden"><h3>🕵️ Spazio nascosto di Windows</h3><div class="loader indet"><div></div></div></div>`;
+    <div id="hidden"><h3>🕵️ Spazio nascosto di Windows</h3><div class="loader indet"><div></div></div></div>
+    <div id="hogs"><h3>🐘 Mangia-spazio di Windows</h3><div class="muted">Controllo i guasti e gli sprechi più comuni di Windows…</div><div class="loader indet"><div></div></div></div>`;
   renderHidden();
+  renderHogs();
   app.querySelector<HTMLButtonElement>("#remeasure")!.onclick = showCleaner;
   app.querySelector<HTMLButtonElement>("#clean")!.onclick = async () => {
     const ids = [...app.querySelectorAll<HTMLInputElement>("input[data-id]:checked")].map((i) => i.dataset.id!);

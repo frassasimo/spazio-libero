@@ -9,6 +9,7 @@ blake3 = "1.8.9"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "bmp", "rayon"] }
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
 trash = "5.4.2"
 
 [dev-dependencies]

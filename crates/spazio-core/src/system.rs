@@ -39,7 +39,7 @@ mod win {
         unsafe { IsUserAnAdmin() != 0 }
     }
 
-    fn powershell(script: &str) -> Result<String, String> {
+    pub fn powershell(script: &str) -> Result<String, String> {
         let out = Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .creation_flags(NO_WINDOW)
@@ -108,6 +108,22 @@ mod win {
         };
         if (r as isize) > 32 { Ok(()) } else { Err("Avvio come amministratore annullato".into()) }
     }
+}
+
+#[cfg(windows)]
+pub(crate) use win::powershell;
+
+/// Esegue un programma di Windows senza finestra. Restituisce l'output o l'errore.
+#[cfg(windows)]
+pub(crate) fn run_hidden(exe: &str, args: &[&str]) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new(exe)
+        .args(args)
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if out.status.success() { Ok(text) } else { Err(format!("{}{}", text.trim(), String::from_utf8_lossy(&out.stderr).trim())) }
 }
 
 #[cfg(windows)]

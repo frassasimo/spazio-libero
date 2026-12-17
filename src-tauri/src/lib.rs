@@ -402,6 +402,20 @@ async fn find_photos(root: String, state: State<'_, AppState>) -> Result<Vec<spa
     Ok(spazio_core::photos::find(&tree, &root, &env))
 }
 
+/// Mangia-spazio noti di Windows: misure, semaforo e azioni ufficiali.
+#[tauri::command]
+async fn windows_hogs() -> Vec<spazio_core::hogs::Hog> {
+    tauri::async_runtime::spawn_blocking(|| spazio_core::hogs::measure(&Env::from_system())).await.unwrap_or_default()
+}
+
+/// Esegue un'azione sui mangia-spazio (l'interfaccia ha già chiesto conferma).
+#[tauri::command]
+async fn run_hog_action(id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || spazio_core::hogs::run(&id, &Env::from_system()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn hidden_space() -> system::HiddenSpace {
     system::measure()
@@ -485,6 +499,8 @@ pub fn run() {
             media_folders,
             find_photos,
             hidden_space,
+            windows_hogs,
+            run_hog_action,
             empty_recycle_bin,
             disable_hibernation,
             delete_old_restore_points,
