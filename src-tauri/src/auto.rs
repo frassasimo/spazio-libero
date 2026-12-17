@@ -27,6 +27,8 @@ pub struct Settings {
     pub tray_hint_shown: bool,
     /// Voce «Analizza con SpazioLibero» nel tasto destro di Esplora file.
     pub explorer_menu: bool,
+    /// Dalla 0.8.1 la voce del tasto destro parte spenta: la 0.8 la accendeva da sola.
+    pub menu_checked_081: bool,
     /// Bit manda un riassunto una volta a settimana.
     pub weekly_summary: bool,
     pub last_summary: u64,
@@ -43,7 +45,8 @@ impl Default for Settings {
             last_freed: 0,
             tray_on_close: true,
             tray_hint_shown: false,
-            explorer_menu: true,
+            explorer_menu: false,
+            menu_checked_081: true,
             weekly_summary: true,
             last_summary: 0,
         }
@@ -57,10 +60,17 @@ fn path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 pub fn load(app: &AppHandle) -> Settings {
-    path(app)
+    let mut s: Settings = path(app)
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if !s.menu_checked_081 {
+        // Chi arriva dalla 0.8: voce del tasto destro spenta, si riaccende dalle Impostazioni.
+        s.explorer_menu = false;
+        s.menu_checked_081 = true;
+        let _ = save(app, &s);
+    }
+    s
 }
 
 pub(crate) fn save(app: &AppHandle, s: &Settings) -> Result<(), String> {
@@ -239,6 +249,7 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<Settings, Stri
     s.last_freed = old.last_freed;
     s.tray_hint_shown = old.tray_hint_shown;
     s.last_summary = old.last_summary;
+    s.menu_checked_081 = true;
     s.warn_percent = s.warn_percent.clamp(50, 99);
     schedule(&s)?;
     save(&app, &s)?;

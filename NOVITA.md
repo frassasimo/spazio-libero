@@ -1,3 +1,8 @@
+Novità della versione 0.8.1 · correzione urgente per Windows Defender
+- 🛡️ Windows Defender bloccava la 0.8 scambiandola per un virus. Adesso SpazioLibero non apre più PowerShell di nascosto: legge salute dei dischi e punti di ripristino direttamente da Windows.
+- ⏪ Punti di ripristino: SpazioLibero non li modifica più da solo. «Apri Protezione sistema» apre il pannello di Windows, dove metti il limite (consiglio il 5%) o elimini quelli vecchi.
+- 🖱️ «Analizza con SpazioLibero» nel tasto destro ora parte spento: lo accendi tu dalle Impostazioni.
+
 Novità della versione 0.8 · 20 novità, con il piano "Mi servono 50 GB"
 - 🎯 Fai spazio: scrivi quanti GB ti servono (o scegli "per un gioco", "per un aggiornamento di Windows") e SpazioLibero prepara un piano che parte dalle cose più sicure. Una barra mostra quanto manca, un pulsante fa tutto e alla fine ti dice quanto hai liberato.
 - 📏 Spazio vero sul disco: Esplora mostra quanto occupa davvero ogni cartella, contando i file compressi, i blocchi del disco e i file di Windows con più nomi una sola volta.
@@ -8,7 +13,7 @@ Novità della versione 0.8 · 20 novità, con il piano "Mi servono 50 GB"
 - 💬 Cache delle app: Teams, Discord, Spotify, Steam, Adobe. In più quanto occupano WhatsApp, Telegram e Google Drive, e come liberarli.
 - 🔎 Cerca in Esplora, con filtri pronti come «i 100 file più grandi».
 - 📁 Sposta Documenti, Download, Video... su un altro disco interno nel modo giusto: Windows e i programmi le ritrovano.
-- 🌙 Opzioni gentili: «Riduci» l'ibernazione (l'avvio rapido resta) e «Limita al 5%» i punti di ripristino, invece di spegnere o cancellare tutto.
+- 🌙 Opzioni gentili: «Riduci» l'ibernazione (l'avvio rapido resta) invece di spegnere tutto.
 - 🎮 Giochi: Steam ed Epic con l'ultima partita, disco SSD o meccanico, Sposta e Disinstalla tramite il launcher, pulizia delle cache shader.
 - 🗜️ Comprimi invece di cancellare: la compressione di Windows su giochi e programmi, con stima prima, «Decomprimi» e ricompressione automatica dopo gli aggiornamenti.
 - 🙂 Modalità semplice e benvenuto in tre passi; i GB diventano foto o film e la Panoramica conta «Hai liberato X GB».

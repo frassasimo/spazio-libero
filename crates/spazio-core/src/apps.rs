@@ -12,9 +12,31 @@ use crate::safety::Env;
 pub fn running() -> HashSet<String> {
     #[cfg(windows)]
     {
-        crate::system::run_hidden("tasklist", &["/FO", "CSV", "/NH"])
-            .map(|out| parse_tasklist(&out))
-            .unwrap_or_default()
+        // Elenco dei processi letto direttamente da Windows (niente tasklist nascosto).
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        };
+        let mut out = HashSet::new();
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return out;
+            }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut ok = Process32FirstW(snap, &mut e) != 0;
+            while ok {
+                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                let name = String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase();
+                if !name.is_empty() {
+                    out.insert(name);
+                }
+                ok = Process32NextW(snap, &mut e) != 0;
+            }
+            CloseHandle(snap);
+        }
+        out
     }
     #[cfg(not(windows))]
     {

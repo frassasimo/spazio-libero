@@ -41,7 +41,10 @@ pub fn set(enabled: bool, exe: &str) -> Result<(), String> {
             let (c, _) = k.create_subkey("command").map_err(|e| e.to_string())?;
             c.set_value("", &command(exe, arg)).map_err(|e| e.to_string())?;
         } else {
-            let _ = hkcu.delete_subkey_all(key);
+            // Tocco il registro solo se la voce c'è davvero.
+            if hkcu.open_subkey(key).is_ok() {
+                let _ = hkcu.delete_subkey_all(key);
+            }
         }
     }
     Ok(())
