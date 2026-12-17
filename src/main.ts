@@ -41,6 +41,12 @@ function human(b: number): string {
   return b + " B";
 }
 const num = (n: number) => n.toLocaleString("it-IT");
+/** I GB in cose concrete: "circa 430 foto" o "circa 12 film in HD". */
+function concrete(b: number): string {
+  if (b < 50e6) return "";
+  if (b < 20e9) return `circa ${num(Math.max(10, Math.round(b / 3.5e6 / 10) * 10))} foto del telefono`;
+  return `circa ${num(Math.round(b / 4e9))} film in HD`;
+}
 const date = (s: number) => (s ? new Date(s * 1000).toLocaleDateString("it-IT") : "?");
 const norm = (p: string) => p.replace(/[\\/]+$/, "").toLowerCase();
 function toast(msg: string) {
@@ -112,6 +118,7 @@ async function showOverview() {
   drives = await invoke<Drive[]>("list_drives");
   await refreshScans();
   const fcs = await invoke<Forecast[]>("forecasts").catch(() => [] as Forecast[]);
+  const freedAll = await invoke<{ total: number; since: number }>("freed_total").catch(() => ({ total: 0, since: 0 }));
   if (current !== "panoramica") return;
   const total = drives.reduce((a, d) => a + d.total, 0), free = drives.reduce((a, d) => a + d.free, 0);
   const used = total - free, pct = total ? (used / total) * 100 : 0;
@@ -122,6 +129,8 @@ async function showOverview() {
       <div><div class="muted">Tutte le memorie insieme</div><div class="bignum">${human(free)} liberi</div>
         <div class="muted" style="font-size:13px">${human(used)} occupati su ${human(total)} · ${drives.length} ${drives.length === 1 ? "disco" : "dischi"}</div>
         <div class="toolbar"><button class="btn primary" id="toclean">🎯 Libera spazio subito</button><button class="btn" id="tosugg">💡 Cosa posso eliminare?</button></div></div>
+      ${freedAll.total >= 1e6 ? `<div class="freedbox"><div class="muted">Hai liberato</div><div class="bignum">${human(freedAll.total)}</div>
+        <div class="muted">da quando usi SpazioLibero${freedAll.since ? ` (dal ${date(freedAll.since)})` : ""}${concrete(freedAll.total) ? `<br>= ${concrete(freedAll.total)}` : ""}</div></div>` : ""}
     </div>
     <div class="donuts">${drives.map((d, i) => {
       const u = d.total - d.free, p = d.total ? (u / d.total) * 100 : 0;
@@ -720,7 +729,7 @@ async function showCleaner() {
   if (current !== "pulizia") return;
   const total = reports.reduce((a, r) => a + r.size, 0);
   app.innerHTML = `<h2>Pulisci file inutili</h2><div class="sub">File temporanei e copie di riserva dei programmi (cache). Si eliminano senza problemi: i programmi li ricreano quando servono.</div>
-    <div class="hero"><div><div class="muted">Puoi liberare fino a</div><div class="bignum">${human(total)}</div></div>
+    <div class="hero"><div><div class="muted">Puoi liberare fino a</div><div class="bignum">${human(total)}</div>${concrete(total) ? `<div class="muted">= ${concrete(total)}</div>` : ""}</div>
       <span style="flex:1"></span><button class="btn primary" id="clean">🧹 Pulisci ora</button><button class="btn" id="remeasure">↻ Ricalcola</button></div>
     <div class="muted" style="margin-bottom:10px"><span class="dot safe" style="display:inline-block"></span> sicuro da eliminare &nbsp; <span class="dot caution" style="display:inline-block"></span> sicuro, ma leggi l'effetto: va nel Cestino e per 7 giorni puoi rimetterlo a posto</div>
     <div class="list">${reports.map((r) => `<label class="row">
@@ -1029,7 +1038,15 @@ async function showSettings() {
   const st = await invoke<Settings>("get_settings");
   const targets = await invoke<string[]>("auto_clean_targets");
   if (current !== "impostazioni") return;
-  app.innerHTML = `<h2>Pulizia automatica</h2><div class="sub">SpazioLibero può lavorare da solo, anche con il programma chiuso.</div>
+  app.innerHTML = `<h2>Impostazioni</h2>
+    <div class="list" style="margin-bottom:22px">
+      <label class="row"><input type="checkbox" id="simple" ${document.body.classList.contains("simple") ? "checked" : ""}>
+        <span style="font-size:22px">🙂</span>
+        <div class="main"><div class="t">Modalità semplice</div>
+          <div class="muted">Nel menu restano Panoramica, Fai spazio e Cestino. Il resto lo trovi con «Altre funzioni».</div></div>
+        <button class="btn" id="welcome">👋 Rivedi il benvenuto</button></label>
+    </div>
+    <h3>Pulizia automatica</h3><div class="sub">SpazioLibero può lavorare da solo, anche con il programma chiuso.</div>
     <div class="list">
       <label class="row"><input type="checkbox" id="auto" ${st.auto_clean ? "checked" : ""}>
         <span style="font-size:22px">🧹</span>
@@ -1053,6 +1070,9 @@ async function showSettings() {
     try { await invoke("set_settings", { settings: s }); toast("✓ Impostazioni salvate"); } catch (e) { toast(String(e)); }
   };
   app.querySelectorAll<HTMLInputElement | HTMLSelectElement>("#auto,#warn,#freq,#pct").forEach((el) => (el.onchange = save));
+  const simpleBox = app.querySelector<HTMLInputElement>("#simple")!;
+  simpleBox.onchange = () => { setSimple(simpleBox.checked); toast(simpleBox.checked ? "✓ Modalità semplice accesa" : "✓ Ora vedi tutte le funzioni"); };
+  app.querySelector<HTMLButtonElement>("#welcome")!.onclick = (e) => { e.preventDefault(); showWelcome(); };
   app.querySelector<HTMLButtonElement>("#now")!.onclick = async (e) => {
     (e.target as HTMLButtonElement).disabled = true;
     const freed = await invoke<number>("auto_clean_now");
@@ -1298,7 +1318,7 @@ function renderPlan() {
         <div class="main"><div class="t">${esc(s.title)}</div><div class="muted">${esc(s.desc)}${s.viaBin ? ` Va nel Cestino: lo spazio si libera ${binOff ? "solo se svuoti anche il Cestino" : "quando il piano svuota il Cestino, alla fine"}.` : ""}${s.admin && !d.is_admin ? ` <a href="#" class="adm">Serve l'amministratore</a>.` : ""}</div></div>
         <div class="num">${s.bytes ? (s.upTo ? "fino a " : "") + human(s.bytes) : ""}${s.manual ? `<button class="btn" data-manual="${s.id}">${esc(s.manual[0])}</button>` : ""}</div></label>`;
     }).join("")}</div>
-    <div class="toolbar plan-go"><button class="btn primary big" id="go" ${sum ? "" : "disabled"}>🚀 Libera ${human(sum)}</button><button class="btn" id="re">↻ Ricalcola</button>
+    <div class="toolbar plan-go"><button class="btn primary big" id="go" ${sum ? "" : "disabled"}>🚀 Libera ${human(sum)}</button><button class="btn" id="re">↻ Ricalcola</button>${concrete(sum) ? `<span class="muted">= ${concrete(sum)}</span>` : ""}
       <span class="muted">Prima di partire ti chiedo conferma.</span></div>`;
 
   const gb = app.querySelector<HTMLInputElement>("#gb")!;
@@ -1366,8 +1386,10 @@ function showDischi() {
 
 }
 const views: Record<string, () => void> = { panoramica: showOverview, piano: () => showPlan(), dischi: showDischi, pulizia: showCleaner, programmi: () => showPrograms(), giochi: () => showGames(), foto: () => showPhotos(), impostazioni: showSettings, cestino: showBin, suggerimenti: showSuggestions };
+const SIMPLE_TABS = ["panoramica", "piano", "cestino", "impostazioni"];
 function goTab(tab: string, render = false) {
   if (tab !== current) { selected.clear(); photoPreselect = true; }
+  if (!SIMPLE_TABS.includes(tab)) setShowAll(true);
   current = tab;
   document.querySelectorAll<HTMLElement>("aside button[data-tab]").forEach((x) => x.classList.toggle("active", x.dataset.tab === tab));
   if (render) views[tab]();
@@ -1376,7 +1398,81 @@ function goTab(tab: string, render = false) {
 document.querySelectorAll<HTMLButtonElement>("aside button[data-tab]").forEach((b) => {
   b.onclick = () => goTab(b.dataset.tab!, true);
 });
+// ---------- Modalità semplice (idea 14) ----------
+function setShowAll(on: boolean) {
+  document.body.classList.toggle("showall", on);
+  const more = document.querySelector<HTMLElement>("#more");
+  if (more) more.innerHTML = on ? `<span class="ico">➖</span><span class="lbl">Meno funzioni</span>` : `<span class="ico">➕</span><span class="lbl">Altre funzioni</span>`;
+}
+function setSimple(on: boolean) {
+  localStorage.setItem("modoSemplice", on ? "1" : "0");
+  document.body.classList.toggle("simple", on);
+  setShowAll(false);
+}
+setSimple(localStorage.getItem("modoSemplice") === "1");
+document.querySelector<HTMLButtonElement>("#more")!.onclick = () => setShowAll(!document.body.classList.contains("showall"));
+
+// ---------- Prima apertura: benvenuto in tre passi ----------
+async function showWelcome() {
+  const ds = (await invoke<Drive[]>("list_drives")).filter((d) => d.kind !== "cdrom");
+  const st = await invoke<Settings>("get_settings");
+  const overlay = document.createElement("div");
+  overlay.className = "overlay";
+  document.body.appendChild(overlay);
+  let step = 0, worry = "full", simple = true, auto = true;
+  const done = async (skip: boolean) => {
+    localStorage.setItem("benvenutoFatto", "1");
+    overlay.remove();
+    if (skip) return;
+    setSimple(simple);
+    try { await invoke("set_settings", { settings: { ...st, auto_clean: auto } }); } catch (e) { toast(String(e)); }
+    if (worry === "full") goTab("piano", true);
+    else if (worry === "order") goTab("dischi", true);
+    else goTab("panoramica", true);
+    toast(auto ? "✓ Pronto! Pulirò da solo i file inutili ogni settimana." : "✓ Pronto!");
+  };
+  const choice = (group: string, val: string, on: boolean, big: string, title: string, desc: string) =>
+    `<button class="choice ${on ? "on" : ""}" data-g="${group}" data-v="${val}"><span class="big">${big}</span><span><b>${title}</b><span class="muted">${desc}</span></span></button>`;
+  const render = () => {
+    const bar = `<div class="steps">${[0, 1, 2].map((i) => `<i class="${i <= step ? "on" : ""}"></i>`).join("")}</div>`;
+    let body = "";
+    if (step === 0) {
+      body = `<h3>👋 Ciao, sono SpazioLibero</h3><div class="muted">Ti aiuto a capire cosa riempie il computer e a liberare spazio senza rischi. Ecco i dischi che ho trovato:</div>
+        <div style="margin:12px 0">${ds.map((d) => { const p = d.total ? ((d.total - d.free) / d.total) * 100 : 0; return `<div class="wdrive"><span style="font-size:24px">${d.kind === "removable" ? "🔌" : d.kind === "network" ? "🌐" : "💽"}</span>
+          <div style="flex:1"><b>${esc(d.label || "Disco locale")} (${esc(d.path.replace(/\\$/, ""))})</b> <span class="muted">${mediaLabel(d)}</span>
+          <div class="usage ${p > 90 ? "full" : ""}" style="margin-top:6px"><div style="width:${p}%"></div></div></div>
+          <div class="num" style="text-align:right"><b>${human(d.free)}</b><div class="muted">liberi</div></div></div>`; }).join("")}</div>
+        <div class="muted">Non cancello mai niente senza chiedertelo, e quasi tutto va nel Cestino.</div>`;
+    } else if (step === 1) {
+      body = `<h3>Cosa ti preoccupa?</h3><div class="choices">
+          ${choice("w", "full", worry === "full", "🎯", "Il disco è pieno", "Ti preparo un piano per liberare i GB che ti servono.")}
+          ${choice("w", "order", worry === "order", "🗂️", "Voglio fare ordine", "Ti mostro cosa occupa spazio, cartella per cartella.")}
+          ${choice("w", "clean", worry === "clean", "✨", "Solo tenerlo pulito", "Controllo io ogni tanto e ti avviso.")}</div>
+        <h3 style="font-size:17px">Quante funzioni vuoi vedere?</h3><div class="choices">
+          ${choice("m", "simple", simple, "🙂", "Solo l'essenziale", "Panoramica, Fai spazio e Cestino. Il resto è a un clic con «Altre funzioni».")}
+          ${choice("m", "all", !simple, "🧰", "Tutto", "Esplora, programmi, giochi, foto doppie e il resto.")}</div>`;
+    } else {
+      body = `<h3>Pulizia automatica?</h3><div class="muted">Una volta alla settimana tolgo da solo i file temporanei sicuri, anche a programma chiuso. Ti avviso anche se un disco si sta riempiendo.</div>
+        <div class="choices">${choice("a", "yes", auto, "🧹", "Sì, pensaci tu", "Solo le voci sicure, senza chiudere programmi.")}
+          ${choice("a", "no", !auto, "✋", "No, faccio io", "Puoi accenderla quando vuoi in Impostazioni.")}</div>`;
+    }
+    overlay.innerHTML = `<div class="scanbox welcome">${bar}${body}
+      <div class="actions" style="margin-top:16px;justify-content:space-between">
+        <button class="btn" id="skip">${step ? "← Indietro" : "Salta"}</button>
+        <button class="btn primary" id="next">${step < 2 ? "Avanti →" : "Inizia 🚀"}</button></div></div>`;
+    overlay.querySelectorAll<HTMLButtonElement>(".choice").forEach((b) => (b.onclick = () => {
+      const v = b.dataset.v!;
+      if (b.dataset.g === "w") worry = v; else if (b.dataset.g === "m") simple = v === "simple"; else auto = v === "yes";
+      render();
+    }));
+    overlay.querySelector<HTMLButtonElement>("#skip")!.onclick = () => (step ? (step--, render()) : done(true));
+    overlay.querySelector<HTMLButtonElement>("#next")!.onclick = () => (step < 2 ? (step++, render()) : done(false));
+  };
+  render();
+}
+
 showOverview();
+if (localStorage.getItem("benvenutoFatto") !== "1") showWelcome();
 
 // ---------- aggiornamenti ----------
 type UpdateInfo = { current: string; latest: string; available: boolean; notes: string; url: string | null; size: number; checksum_url: string | null };

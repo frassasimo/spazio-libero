@@ -100,6 +100,7 @@ pub fn run_now(app: &AppHandle, notify_always: bool) -> u64 {
         .unwrap_or(0);
     s.last_freed = freed;
     let _ = save(app, &s);
+    crate::hist::freed_add(app, freed);
 
     if freed > 0 || notify_always {
         notify(app, "SpazioLibero", &format!("Pulizia automatica fatta: liberati {}.", human(freed)));

@@ -266,3 +266,23 @@ body.collapsed .mini.rights { display: none; }
 .inlink { color: var(--muted); text-decoration: none; }
 .inlink:hover { color: var(--sky); text-decoration: underline; }
 .navbar input[type=search] { min-width: 200px; }
+
+/* ---------- Modalità semplice e benvenuto (idea 14) ---------- */
+#more { display: none; }
+body.simple #more { display: flex; }
+body.simple:not(.showall) aside button[data-tab]:not([data-tab=panoramica]):not([data-tab=piano]):not([data-tab=cestino]):not([data-tab=impostazioni]) { display: none; }
+.freedbox { margin-left: auto; padding: 14px 20px; border-radius: 16px; background: #4ade8014; border: 1px solid #4ade8040; min-width: 200px; }
+.freedbox .bignum { color: #4ade80; font-size: 34px; }
+.welcome { width: min(620px, 92vw); text-align: left; }
+.welcome .steps { display: flex; gap: 6px; margin-bottom: 16px; }
+.welcome .steps i { flex: 1; height: 4px; border-radius: 99px; background: var(--line); }
+.welcome .steps i.on { background: linear-gradient(90deg, #7dd3fc, #a78bfa); }
+.welcome h3 { margin: 0 0 6px; font-size: 22px; }
+.choices { display: grid; gap: 10px; margin: 14px 0; }
+.choice { display: flex; gap: 12px; align-items: center; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); cursor: pointer; text-align: left; color: inherit; font: inherit; }
+.choice:hover { background: var(--card-hi); }
+.choice.on { border-color: #7dd3fc; box-shadow: 0 0 0 1px #7dd3fc inset; }
+.choice .big { font-size: 24px; }
+.choice b { display: block; }
+.wdrive { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.wdrive:last-child { border-bottom: none; }

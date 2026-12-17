@@ -344,6 +344,9 @@ async fn move_items(
             }
         }
     }
+    // conta solo quello che è uscito dal disco (spostare nello stesso disco non libera niente)
+    let drive = |p: &str| spazio_core::programs::drive_of(p).unwrap_or_default();
+    hist::freed_add(&app, outcomes.iter().filter(|o| o.ok && drive(&o.from) != drive(&o.to)).map(|o| o.bytes).sum());
     Ok(outcomes)
 }
 
@@ -391,10 +394,13 @@ async fn recycle_restore(ids: Vec<String>) -> Vec<RecycleResult> {
 }
 
 #[tauri::command]
-async fn recycle_purge(ids: Vec<String>) -> Vec<RecycleResult> {
+async fn recycle_purge(ids: Vec<String>, app: AppHandle) -> Vec<RecycleResult> {
     ids.into_iter()
         .map(|id| match spazio_core::recycle::purge(&id) {
-            Ok(n) => RecycleResult { id, ok: true, message: n.to_string() },
+            Ok(n) => {
+                hist::freed_add(&app, n);
+                RecycleResult { id, ok: true, message: n.to_string() }
+            }
             Err(e) => RecycleResult { id, ok: false, message: e },
         })
         .collect()
@@ -452,6 +458,7 @@ async fn clean_caches(ids: Vec<String>, app: AppHandle) -> Vec<cleaner::CleanRes
             }
             let r = cleaner::clean(t);
             hist::journal_add(&app, &r.trashed, t.name);
+            hist::freed_add(&app, r.freed);
             r
         })
         .collect()
@@ -559,6 +566,7 @@ async fn compress_estimate(path: String, app: AppHandle) -> CompressInfo {
 async fn compress_folder(path: String, on: bool, app: AppHandle) -> Result<spazio_core::compress::Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let p = PathBuf::from(&path);
+        let before = spazio_core::compress::status(&p).on_disk;
         if on {
             compress_check(&p)?;
             spazio_core::compress::compress(&p)?;
@@ -566,10 +574,18 @@ async fn compress_folder(path: String, on: bool, app: AppHandle) -> Result<spazi
             spazio_core::compress::decompress(&p)?;
         }
         hist::compressed_set(&app, &path, on);
-        Ok(spazio_core::compress::status(&p))
+        let after = spazio_core::compress::status(&p);
+        hist::freed_add(&app, before.saturating_sub(after.on_disk));
+        Ok(after)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Quanto spazio SpazioLibero ha liberato in tutto.
+#[tauri::command]
+fn freed_total(app: AppHandle) -> hist::Freed {
+    hist::freed(&app)
 }
 
 /// Cartelle compresse da SpazioLibero.
@@ -715,7 +731,8 @@ async fn known_folders() -> KnownFolders {
 async fn move_known_folder(id: String, dest: String, app: AppHandle) -> Result<spazio_core::knownfolders::Moved, String> {
     use spazio_core::knownfolders as kf;
     let k = kf::Kind::from_id(&id).ok_or("Cartella sconosciuta")?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let app2 = app.clone();
+    let moved = tauri::async_runtime::spawn_blocking(move || {
         let d = drives::list().into_iter().find(|x| x.path.eq_ignore_ascii_case(&dest)).ok_or("Disco non trovato")?;
         let src = kf::get(k).ok_or("Cartella non trovata")?;
         if spazio_core::onedrive::root_of(&src, &spazio_core::onedrive::roots()).is_some() {
@@ -734,7 +751,9 @@ async fn move_known_folder(id: String, dest: String, app: AppHandle) -> Result<s
         })
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    hist::freed_add(&app2, moved.bytes);
+    Ok(moved)
 }
 
 /// Apre "Dove vengono salvati i nuovi contenuti" nelle Impostazioni di Windows.
@@ -866,27 +885,49 @@ async fn run_hog_action(id: String, app: AppHandle) -> Result<String, String> {
 async fn hidden_space() -> system::HiddenSpace {
     system::measure()
 }
-#[tauri::command]
-async fn empty_recycle_bin() -> Result<(), String> {
-    system::empty_recycle_bin()
+fn bin_bytes() -> u64 {
+    drives::list().iter().map(|d| system::recycle_bytes_on(&d.path)).sum()
+}
+fn hiberfil_bytes() -> u64 {
+    let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    std::fs::metadata(format!("{sys}\\hiberfil.sys")).map(|m| m.len()).unwrap_or(0)
 }
 #[tauri::command]
-async fn disable_hibernation() -> Result<(), String> {
-    system::disable_hibernation()
+async fn empty_recycle_bin(app: AppHandle) -> Result<(), String> {
+    let before = bin_bytes();
+    system::empty_recycle_bin()?;
+    hist::freed_add(&app, before.saturating_sub(bin_bytes()));
+    Ok(())
+}
+#[tauri::command]
+async fn disable_hibernation(app: AppHandle) -> Result<(), String> {
+    let before = hiberfil_bytes();
+    system::disable_hibernation()?;
+    hist::freed_add(&app, before.saturating_sub(hiberfil_bytes()));
+    Ok(())
 }
 /// Riduce il file di ibernazione invece di spegnerlo (l'avvio rapido resta).
 #[tauri::command]
-async fn reduce_hibernation() -> Result<(), String> {
-    system::reduce_hibernation()
+async fn reduce_hibernation(app: AppHandle) -> Result<(), String> {
+    let before = hiberfil_bytes();
+    system::reduce_hibernation()?;
+    hist::freed_add(&app, before.saturating_sub(hiberfil_bytes()));
+    Ok(())
 }
 /// Limita lo spazio dei punti di ripristino al 5% del disco. Restituisce il limite riletto.
 #[tauri::command]
-async fn limit_restore_space() -> Result<Option<u64>, String> {
-    system::limit_restore_space()
+async fn limit_restore_space(app: AppHandle) -> Result<Option<u64>, String> {
+    let before = system::measure().restore_bytes.unwrap_or(0);
+    let r = system::limit_restore_space()?;
+    hist::freed_add(&app, before.saturating_sub(system::measure().restore_bytes.unwrap_or(before)));
+    Ok(r)
 }
 #[tauri::command]
-async fn delete_old_restore_points() -> Result<u64, String> {
-    system::delete_old_restore_points()
+async fn delete_old_restore_points(app: AppHandle) -> Result<u64, String> {
+    let before = system::measure().restore_bytes.unwrap_or(0);
+    let n = system::delete_old_restore_points()?;
+    hist::freed_add(&app, before.saturating_sub(system::measure().restore_bytes.unwrap_or(before)));
+    Ok(n)
 }
 #[tauri::command]
 fn is_admin() -> bool {
@@ -986,6 +1027,7 @@ pub fn run() {
             compress_estimate,
             compress_folder,
             compressed_folders,
+            freed_total,
             open_game_launcher,
             auto::get_settings,
             auto::set_settings,

@@ -145,6 +145,8 @@ pub fn purge_expired(app: &AppHandle) -> u64 {
     let (ids, keep) = spazio_core::undo::expire(&list, &bin, now());
     let freed = ids.iter().filter_map(|id| spazio_core::recycle::purge(id).ok()).sum();
     spazio_core::undo::save(&p, &keep);
+    drop(_g);
+    freed_add(app, freed);
     freed
 }
 
@@ -194,4 +196,47 @@ pub fn recompress(app: &AppHandle) -> u64 {
         }
     }
     freed
+}
+
+// ---------- Contatore "Hai liberato X GB" (idea 14) ----------
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
+pub struct Freed {
+    pub total: u64,
+    /// Da quando conto (primo avvio con questa funzione).
+    pub since: u64,
+}
+
+fn freed_path(app: &AppHandle) -> Option<PathBuf> {
+    let dir = app.path().app_config_dir().ok()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("liberato.json"))
+}
+
+pub fn freed(app: &AppHandle) -> Freed {
+    let mut f: Freed = freed_path(app)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    if f.since == 0 {
+        f.since = now();
+        if let Some(p) = freed_path(app) {
+            let _ = std::fs::write(p, serde_json::to_string(&f).unwrap_or_default());
+        }
+    }
+    f
+}
+
+/// Aggiunge al contatore lo spazio liberato davvero (non quello messo nel Cestino:
+/// quello si conta quando il Cestino si svuota).
+pub fn freed_add(app: &AppHandle, bytes: u64) {
+    if bytes == 0 {
+        return;
+    }
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = freed(app);
+    f.total += bytes;
+    if let Some(p) = freed_path(app) {
+        let _ = std::fs::write(p, serde_json::to_string(&f).unwrap_or_default());
+    }
 }
